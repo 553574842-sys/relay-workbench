@@ -1,0 +1,18 @@
+#terminal-panel {
+  grid-row: 4;
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  height: clamp(150px, 38dvh, 350px);
+  min-width: 0;
+  border-top: var(--hairline) solid var(--line);
+  background: var(--surface);
+}
+#terminal-panel .terminal-heading { padding: 7px 14px; margin: 0; flex-wrap: wrap; border-bottom: 1px solid var(--line); }
+#terminal-path { flex: 1; min-width: 125px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#terminal-status { padding: 4px 14px; font-size: 12px; }
+#terminal-screen { grid-row: 3; min-height: 0; overflow: hidden; margin: 0 10px 10px; padding: 9px; border: 1px solid var(--line); border-radius: 8px; }
+#terminal-screen .terminal { height: 100%; }
+@media (max-width: 670px) {
+  #terminal-panel .terminal-heading { gap: 4px; padding-inline: 9px; }
+  #terminal-path { order: 1; flex-basis: 100%; }
+}

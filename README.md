@@ -1,0 +1,115 @@
+# Relay Workbench
+
+Relay Workbench 是 Windows 本地多 Agent 编程工作台。它在同一个项目里调度 Codex、Claude Code、DeepSeek Harness 和 Antigravity，保存待办、项目约束、运行记录和测试证据。Git 项目可在独立工作区完成改动和并行测试，审核后再应用。
+
+你可以让 Codex 修代码，让 Claude Code 审查，再让 DeepSeek Harness 和 Antigravity 各跑一次完整测试。工作台收集文件差异、测试命令、退出码和日志，等你审阅后再将改动应用到原项目。
+
+## 功能
+
+| 功能 | 能做什么 |
+| --- | --- |
+| 同一个对话派活 | 使用 `@Codex`、`@Claude`、`@DSH` 或 `@Antigravity` 派任务，查看运行进度并交接。 |
+| 工作流画布 | 保存可复用的接力模板，查看运行节点、失败日志、Git 快照和返工轮次。 |
+| Git 隔离与并行审查 | 在独立工作区修改代码，两位审查 Agent 可基于同一份快照分别测试。测试失败时由 Codex 按配置返工，应用前由人确认。 |
+| 项目记忆与待办 | 保存项目约束、长期记忆和待办。从待办或项目记录打开对应运行证据，供后续 Agent 续办。 |
+| 定时报告 | 每日拉取 HTTP JSON，检索项目资料，生成 Markdown 报告，再向指定 Webhook 投递。 |
+| 桌面工具 | 内置浏览器、终端和额度监控。Agent 登录和模型路由使用本机配置。 |
+
+## 第一次使用
+
+1. 按下方「本地开发」启动工作台，或构建 Windows 桌面包。
+2. 安装想用的 Agent CLI，并按各提供商的方式登录。在工作台「设置 → Agent 与连接」里运行一键配置，检查检测到的启动路径和连接状态。
+3. 点左侧「打开项目」，选择本地 Git 仓库。在对话框输入 `@Codex 先以只读方式介绍这个项目，并找出运行测试的命令`。
+4. 想多人接力时，进入「工作流」选择模板或编辑画布。完成后在「改动与测试」查看逐文件差异和测试证据，再决定是否应用。
+
+## 定时报告
+
+在「工作流 → 定时报告」添加项目资料，新建报告并填写 JSON 数据地址、检索关键词、每日时间和接收端 Webhook。报告可由模板生成，也可调用已有的 Codex 或 Claude Code 配置。
+
+先点「试运行」检查报告内容和资料引用。试运行会访问配置的数据接口，Webhook 投递会跳过。开启「定时投递」后，工作台到点通过 HTTP POST 发送报告。在运行记录里可以查看失败步骤和接收端回执。执行时需要本机工作台服务在线。
+
+## 项目结构
+
+| 文件 | 职责 |
+| --- | --- |
+| [server.mjs](server.mjs) | 本地 HTTP 服务和工作台 API。 |
+| [agent-connections.mjs](agent-connections.mjs)、[agents.mjs](agents.mjs) | Agent 发现、配置和调用。 |
+| [relay.mjs](relay.mjs)、[workflow-graph.mjs](workflow-graph.mjs) | 工作流编排、接力与返工。 |
+| [git-workspace.mjs](git-workspace.mjs) | Git 工作区、快照、差异生成和应用。 |
+| [scheduled-reports.mjs](scheduled-reports.mjs) | 报告调度、资料检索、生成和投递。 |
+| [index.html](index.html)、[assets](assets)、[packaging](packaging) | 工作台界面与 Windows 桌面打包。 |
+
+## 本地开发
+
+使用 Windows x64、Git 和 Node.js 24.x。克隆源码并运行全部测试。
+
+```powershell
+git clone https://github.com/553574842-sys/relay-workbench.git
+cd relay-workbench
+node --test
+```
+
+运行开发服务时，指向一个独立的数据目录并使用空闲端口。
+
+```powershell
+$env:WORKBENCH_DATA = Join-Path $PWD 'data'
+$env:WORKBENCH_PORT = '8741'
+node server.mjs
+```
+
+浏览器访问 http://127.0.0.1:8741 。桌面浏览器与底部终端通过打包后的桌面程序使用。
+
+## 构建 Windows 桌面包
+
+准备含 npm 的 Windows x64 Node.js 24.x 发行包、WebView2 SDK 和 .NET Framework 4.x 的 x64 C# 编译器。在 packaging 目录运行 npm ci 准备已锁定的桌面依赖。
+
+```powershell
+npm.cmd ci --prefix packaging
+./packaging/build-windows.ps1 -OutputPath ./dist/RelayWorkbench.exe `
+  -NodeRoot 'C:/tools/node' `
+  -DesktopDependencies ./packaging `
+  -WebView2Sdk 'C:/tools/webview2-sdk'
+```
+
+构建供另一台电脑使用的包时省略 ExistingDataDirectory。首次打开桌面程序需要 Microsoft Edge WebView2 Runtime。使用工作流前，在目标电脑安装所需的 Agent CLI 和 Git，分别完成账号或路由配置，再用工作台的一键配置检测连接。
+
+项目数据库、模型凭据、测试输出和桌面二进制文件独立于源码仓库保存。
+
+## 发现外部任务
+
+打开左侧「发现的任务」，按需启用 Codex 或 Claude Code。工作台会在现有用户 Hook 配置后追加任务事件采集，并保留原设置备份。Codex 首次启用后，在 Codex 的 Hook 设置中信任 Relay Workbench 的定义，再从外部会话提交任务。
+
+任务列表显示外部 Agent、任务标题、状态和项目路径。Git 项目显示仓库根目录，并保留实际会话目录。可直接打开目录或将项目添加到工作台。采集只在本机保存短标题、路径和状态。运行中超过 30 分钟未收到新事件时，显示「状态待确认」。
+
+## Grok Bot 桌面交接
+
+在 Windows 上检测已安装的 Grok Bot 桌面应用。对话里用 `@GrokBot` 派发只读任务，也可以把 Grok Bot 加为工作流的审查节点。点「打开 Grok Bot」后，在桌面应用核对并发送草稿，再把回复粘贴到工作台，点「导入回复并继续」。超过官方链接长度的草稿可从工作台复制全文。
+
+工作台会等待回复导入。Grok Bot 的执行权限、登录和模型由桌面应用管理，导入的回复按人工提供的交接记录处理。
+
+## 额度监控
+
+右上角的「额度监控」读取 ai-usagebar 的 `usage --json`。打包时可用 `-UsagebarExecutable` 和 `-UsagebarLicensePath` 一起附带 Windows CLI 和许可证。开发环境可以使用 PATH 中的 CLI，也可以用 `WORKBENCH_USAGEBAR` 指定其路径。当前桌面包使用经校验的 [ai-usagebar v1.55.2](https://github.com/akitaonrails/ai-usagebar/releases/tag/v1.55.2)。
+
+面板优先读取已配置的 ai-usagebar 数据源。缺少该配置时，工作台会创建自己的配置以查询 Codex、DeepSeek API 余额和 Antigravity。百炼通过 `bl usage token-plan --output json` 读取 Token Plan，火山方舟通过 `arkcli usage plan --format json` 查询已订阅的 Agent Plan 和 Coding Plan。两者各自使用对应控制台的本机授权。
+
+可把官方 npm 包 `bailian-cli` 和 `@volcengine/ark-cli` 安装到工作台数据目录的 `quota-clis` 下。也可以通过 `WORKBENCH_BAILIAN_CLI` 和 `WORKBENCH_ARKCLI` 指定 CLI 路径。
+
+## 便携包升级与项目数据恢复
+
+便携包默认使用 %LOCALAPPDATA%\RelayWorkbench\data。通过 WORKBENCH_DATA 或 ExistingDataDirectory 指定过目录的安装，升级时继续使用原数据路径。工作台记录和代码项目有各自的存放目录。
+
+1. 等正在执行的任务结束，退出桌面窗口并停止此安装实例的后台工作台进程。用实际的端口和进程路径确认实例。端口仍由旧版服务占用时，新桌面程序会连接该服务。
+2. 备份完整工作台数据目录，包括 workbench.sqlite 及同目录中存在的数据库辅助文件、独立 Git 工作区和审阅资料。另行备份原 Git 项目目录，保留 Git 元数据。
+3. 保留旧可执行文件的副本，替换成新版，再用原数据目录启动。核对项目、待办、约束、运行历史和待审改动。
+4. 恢复时先停止工作台。保留故障现场的目录副本，把备份恢复到原数据路径，并保留原 Git 项目路径，再启动核对。
+
+Agent 的登录、运行程序、模型路由，以及桌面界面在浏览器配置目录中保存的草稿和位置，由相应的本机配置管理。换机时需单独准备。
+
+## 许可证
+
+本项目自有代码采用 [PolyForm Noncommercial License 1.0.0](LICENSE)。源码公开，允许按许可证为非商业目的使用、修改和分发。商业用途需项目权利人另行授权。许可证正文载明了个人用途和部分公益、教育及公共机构的许可范围。
+
+Required Notice: Copyright (c) 2026 Relay Workbench contributors.
+
+使用第三方组件时，请保留各自的许可证及公告。参见 [第三方组件声明](THIRD_PARTY_NOTICES.md)。

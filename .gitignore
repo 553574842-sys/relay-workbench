@@ -1,0 +1,25 @@
+# Dependencies and distribution files
+node_modules/
+dist/
+out/
+*.exe
+*.dll
+*.zip
+
+# Local workbench state and diagnostics
+/data/
+/.agent-workbench-data/
+*.sqlite*
+*.db
+*.db-wal
+*.db-shm
+*.log
+
+# Local credentials and editor state
+.env
+.env.*
+!.env.example
+*.pem
+*.pfx
+.codex/
+.claude/
