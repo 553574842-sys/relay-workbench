@@ -4,6 +4,12 @@ Relay Workbench 是 Windows 本地多 Agent 编程工作台。它在同一个项
 
 你可以让 Codex 修代码，让 Claude Code 审查，再让 DeepSeek Harness 和 Antigravity 各跑一次完整测试。工作台收集文件差异、测试命令、退出码和日志，等你审阅后再将改动应用到原项目。
 
+## 演示
+
+这段录屏展示 Jest 接力 #12 的完整过程，从对话派活、测试失败和自动返工，到人工确认应用。应用后在原项目重跑完整 Jest，3 项用例全部通过。
+
+[观看完整演示（1 分 19 秒，MP4）](docs/media/jest-relay-demo.mp4)
+
 ## 功能
 
 | 功能 | 能做什么 |
