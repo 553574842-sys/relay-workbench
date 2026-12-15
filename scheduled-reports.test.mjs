@@ -119,6 +119,57 @@ test('redacts nested credentials and echoed source tokens before generation, sto
   }
 })
 
+test('a negative delivery receipt overrides HTTP success without disclosing receiver data',async t=>{
+  for (const refusal of [{ok:false},{accepted:false},{success:false},{errcode:'402'},{status:'rejected'}]) {
+    let attempts=0
+    const {worker}=fixture(t,{fetcher:async(url,opts)=>{
+      if(opts.method==='GET')return Response.json({amount:80})
+      attempts++
+      return Response.json({...refusal,detail:'private-receiver-info'})
+    }})
+    const saved=worker.save(1,baseConfig)
+    worker.tick(saved.nextAt)
+    const run=await finished(worker,worker.list(1).runs[0].id)
+    assert.equal(run.status,'failed')
+    assert.equal(run.steps.at(-1).status,'failed')
+    assert.match(run.error,/HTTP 200.*拒绝/)
+    assert.doesNotMatch(JSON.stringify(run),/private-receiver-info/)
+    assert.match(run.report,/80/)
+    worker.tick(saved.nextAt+5000)
+    assert.equal(attempts,1)
+  }
+})
+
+test('lost and unreadable receipts stop as unknown and never repeat the same scheduled send',async t=>{
+  for(const receive of [
+    ()=>new Response('<html>private-receiver-info</html>',{headers:{'content-type':'text/html'}}),
+    ()=>new Response('<!DOCTYPE html>private-receiver-info'),
+    ()=>new Response('{"ok":false,"detail":"private-receiver-info'),
+    ()=>new Response('invalid',{headers:{'content-type':'application/problem+json'}}),
+    ()=>new Response(' '.repeat(1000001)),
+    ()=>new Response(new ReadableStream({start(c){c.error(Error('private-receiver-info'))}})),
+    ()=>{throw Error('private-receiver-info')},
+  ]) {
+    let attempts=0
+    const {worker}=fixture(t,{fetcher:async(url,opts)=>{
+      if(opts.method==='GET')return Response.json({amount:80})
+      attempts++
+      return receive()
+    }})
+    const workflow=worker.save(1,baseConfig)
+    worker.tick(workflow.nextAt)
+    const run=await finished(worker,worker.list(1).runs[0].id)
+    assert.equal(run.status,'interrupted')
+    assert.equal(run.steps.at(-1).status,'interrupted')
+    assert.match(run.error,/结果未知/)
+    assert.doesNotMatch(JSON.stringify(run),/private-receiver-info/)
+    worker.recover()
+    worker.tick(workflow.nextAt+5000)
+    assert.equal(attempts,1)
+    assert.equal(worker.list(1).runs.length,1)
+  }
+})
+
 test('delivery revalidates cited documents and the selected configuration after model generation',async t=>{
   for(const change of ['remove','edit','source','disable-enable','unrelated','other-project','same']){
     const started=Promise.withResolvers(),resume=Promise.withResolvers()

@@ -109,6 +109,7 @@ export function sanitizeReportData(data,...names) {
 }
 
 class ReportChanged extends Error {}
+class DeliveryUnknown extends Error {}
 
 function authorization(name) {
   if (!name) return {}
@@ -124,6 +125,7 @@ export async function request(fetcher, url, options, label) {
     response = await fetcher(url, { method: options.method, body: options.body, headers,
       redirect: 'error', signal: AbortSignal.timeout(25_000) })
   } catch (error) {
+    if (options.delivery) throw new DeliveryUnknown('未收到完整的投递回执，发送结果未知。请先核对接收端。')
     throw Error(error.name === 'TimeoutError' ? label + '超时。' : label + '失败，请检查地址和网络；跳转地址需直接填写。')
   }
   if (!response.ok) {
@@ -133,7 +135,7 @@ export async function request(fetcher, url, options, label) {
   return response
 }
 
-export async function readData(response) {
+async function readBytes(response) {
   const parts = []
   let bytes = 0
   if (!response.body) throw Error('数据接口没有返回 JSON。')
@@ -142,8 +144,44 @@ export async function readData(response) {
     if (bytes > maxDataBytes) throw Error('数据超过 1 MB，请在接口中缩小查询范围。')
     parts.push(part)
   }
-  try { return JSON.parse(Buffer.concat(parts).toString('utf8')) }
+  return Buffer.concat(parts)
+}
+
+export async function readData(response) {
+  const bytes = await readBytes(response)
+  try { return JSON.parse(bytes.toString('utf8')) }
   catch { throw Error('数据接口没有返回有效 JSON。') }
+}
+
+// A successful HTTP exchange can still contain a refusal. Keep response data
+// out of run logs, downstream variables and model prompts.
+export async function checkDeliveryReceipt(response) {
+  const summary = '接收端返回 HTTP ' + response.status
+  if (response.status === 204 || response.status === 205) return summary
+  const type = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() || ''
+  const unknown = () => new DeliveryUnknown(summary + '，无法确认回执，发送结果未知。请先核对接收端。')
+  if (type === 'text/html' || type === 'application/xhtml+xml') {
+    await response.body?.cancel().catch(() => {})
+    throw unknown()
+  }
+  const json = type === 'application/json' || type.endsWith('+json')
+  let receipt
+  try {
+    const bytes = response.body ? await readBytes(response) : Buffer.alloc(0)
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes).trim()
+    if (!text && !json) return summary
+    if (/^(?:<!doctype\s+html|<html\b|<head\b|<body\b)/i.test(text)) throw unknown()
+    if (!json && !/^(?:[\[{]|false$)/.test(text)) return summary
+    receipt = JSON.parse(text)
+  } catch {
+    throw unknown()
+  }
+  const code = receipt?.errcode
+  const rejected = receipt === false || receipt?.ok === false || receipt?.success === false ||
+    receipt?.accepted === false || (typeof receipt?.status === 'string' && /^(?:failed|rejected|denied|error)$/i.test(receipt.status)) ||
+    (['number','string'].includes(typeof code) && /^-?\d+$/.test(String(code)) && Number(code) !== 0)
+  if (rejected) throw Error(summary + '，但回执明确拒绝了本次投递。请核对接收端。')
+  return summary
 }
 
 export function formatReport(config, data, references) {
@@ -313,12 +351,11 @@ export function createScheduledReports(db, { fetcher = fetch, generate, onChange
         await step('发送报告', async () => {
           checkSources()
           const response = await request(fetcher, config.webhook, {
-            method: 'POST', token: config.deliveryToken,
+            method: 'POST', token: config.deliveryToken, delivery: true,
             headers: { 'content-type': 'application/json', 'idempotency-key': key },
             body: JSON.stringify({ id: key, title: config.name, report, sources: references.map(({ id, title }) => ({ id, title })) }),
           }, '投递报告')
-          await response.body?.cancel().catch(() => {})
-          return '接收端返回 HTTP ' + response.status
+          return checkDeliveryReceipt(response)
         })
       } else Object.assign(steps.at(-1), {
         status: 'skipped', summary: '试运行只生成报告',
@@ -333,8 +370,9 @@ export function createScheduledReports(db, { fetcher = fetch, generate, onChange
         record('interrupted',error.message)
         return
       }
-      if (running) Object.assign(running, { status: 'failed', summary: error.message })
-      record('failed', error.message)
+      const status = error instanceof DeliveryUnknown ? 'interrupted' : 'failed'
+      if (running) Object.assign(running, { status, summary: error.message })
+      record(status, error.message)
     } finally {
       if (inFlight.get(row.id)===live) inFlight.delete(row.id)
     }

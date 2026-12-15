@@ -2,7 +2,7 @@ import {DatabaseSync} from 'node:sqlite'
 import {randomUUID} from 'node:crypto'
 import {lstatSync,realpathSync} from 'node:fs'
 import {resolve,relative,isAbsolute} from 'node:path'
-import {formatReport,matchArticles,readData,request,sanitizeReportData as sanitize} from './scheduled-reports.mjs'
+import {checkDeliveryReceipt,formatReport,matchArticles,readData,request,sanitizeReportData as sanitize} from './scheduled-reports.mjs'
 
 export const dataNames={http:'HTTP 取数',sqlite:'SQLite 查询',knowledge:'查询知识库',report:'生成报告',webhook:'投递报告',plugin:'调用插件'}
 export const sendsData=op=>op==='webhook'||op==='plugin'
@@ -93,11 +93,11 @@ export function createDataNodes(db,fetcher=fetch) {
     if(!sendsData(op)) throw Error('不支持的数据节点。')
     const ticket=randomUUID()
     if(!begin.run(batch,key,ticket).changes) throw Error('此节点已尝试投递，恢复时不会自动重复发送，请先向接收端核对。')
-    const res=await request(fetcher,url,{method:'POST',token,headers:{'content-type':'application/json','idempotency-key':ticket},
+    const res=await request(fetcher,url,{method:'POST',token,delivery:op==='webhook',headers:{'content-type':'application/json','idempotency-key':ticket},
       body:JSON.stringify(value)},node.task)
     complete.run(res.status,ticket)
     if(op==='plugin'&&res.status!==204)return sanitize(await readData(res),token)
-    await res.body?.cancel().catch(()=>{})
+    if(op==='webhook')await checkDeliveryReceipt(res)
     return {status:res.status,ticket}
   }
 }

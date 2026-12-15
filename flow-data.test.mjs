@@ -52,6 +52,33 @@ test('never post without a decision and do not replay a delivery with unknown re
   assert.equal(calls,1)
 })
 
+test('webhook rejection and unknown receipts stop the canvas without repeating a delivery or changing plugin output',async t=>{
+  const db=store(t)
+  let count=0
+  const data=createDataNodes(db,async(url,opts)=>{
+    count++
+    if(url.endsWith('/lost'))throw Error('private-response')
+    if(url.endsWith('/html'))return new Response('<html>private-response</html>')
+    if(url.endsWith('/accepted'))return Response.json({errcode:0,detail:'private-response'},{status:202})
+    return new Response('{"success":false,"reason":"private-response"}')
+  })
+  const send=(path,op='webhook')=>data({id:1},17,path,{op,url:'https://example.invalid/'+path,task:'投递'}, {title:'test'})
+  for (const path of ['lost','html','reject']){
+    await assert.rejects(send(path),e=>{
+      assert.match(e.message,path==='reject'?/拒绝/:/结果未知/)
+      assert.doesNotMatch(e.message,/private-response/)
+      return true
+    })
+    await assert.rejects(send(path),/不会自动重复发送/)
+  }
+  const result=await send('accepted')
+  assert.equal(result.status,202)
+  assert.ok(result.ticket)
+  assert.doesNotMatch(JSON.stringify(result),/private-response/)
+  assert.deepEqual(await send('custom','plugin'),{success:false,reason:'private-response'})
+  assert.equal(count,5)
+})
+
 test('a publication is scoped to a version and caller, can still be revoked after editing',async t=>{
   const db=store(t)
   db.exec("CREATE TABLE workflows(id INTEGER PRIMARY KEY); INSERT INTO workflows VALUES (4);CREATE TABLE relay_batches(id INTEGER PRIMARY KEY,status TEXT); INSERT INTO relay_batches VALUES(10,'paused');CREATE TABLE flow_receipts(batch INTEGER,path TEXT,value TEXT,run INTEGER)")
