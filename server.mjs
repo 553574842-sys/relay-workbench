@@ -31,7 +31,7 @@ import { createAgentResources } from './agent-resources.mjs'
 import { createWorkbenchSettings } from './workbench-settings.mjs'
 import { createScheduledReports } from './scheduled-reports.mjs'
 import { predictSuggestion } from './suggestions.mjs'
-import { checkNativeRelease, discoverAgentLaunchers, inspectAgentVersions, installAgentPackage, latestAgentPackage, loadAgentLaunchers, repairCodexLauncher, spawnAgent } from './agent-launchers.mjs'
+import { checkNativeRelease, discoverAgentLaunchers, inspectAgentVersions, createAgentInstaller, latestAgentPackage, loadAgentLaunchers, repairCodexLauncher, spawnAgent } from './agent-launchers.mjs'
 import { editedReport, runReport } from './handoff.mjs'
 import { createProjectHistory, currentSummaries } from './project-history.mjs'
 import { createProjectSearch } from './project-search.mjs'
@@ -181,6 +181,7 @@ const suggestions = new Map()
 const agents = { ...existingAgents, ...acpAgents, grokbot: { label: 'Grok Bot' } }
 const readLaunchers = db.prepare('SELECT agent, file, kind, version FROM agent_launchers')
 const managedRuntimes = join(dataDir, 'managed-runtimes')
+const installer = createAgentInstaller(managedRuntimes)
 await repairCodexLauncher(db)
 loadAgentLaunchers(readLaunchers.all())
 let agentScan
@@ -217,6 +218,7 @@ let invalidation
 function agentDetails(agent) {
   const details = connections.describe(agent, connectionCheckDir)
   details.capabilities = capabilities[agent]
+  details.installation = installer.status(agent)
   details.contextProfile = contextBudgets.profile(agent,details.route)
   return details
 }
@@ -1970,7 +1972,7 @@ async function devices(data) {
   return companion.open({address:data.address,project:project.id,action})
 }
 
-const busy = () => companion.active() || active.size || flows.running.size || planning.size || collecting || checkingAgents.size || agentScan || clients.size || inFlight.get()
+const busy = () => installer.busy() || companion.active() || active.size || flows.running.size || planning.size || collecting || checkingAgents.size || agentScan || clients.size || inFlight.get()
 let upgrading = false
 export const server = createServer(async (req, res) => {
   if (req.headers.host !== `127.0.0.1:${appPort}` && req.headers.host !== `localhost:${appPort}`) return reply(res, { error: '本地访问限定' }, 403)
@@ -2143,8 +2145,15 @@ export const server = createServer(async (req, res) => {
     if (url.pathname === '/api/agents/native-release') return reply(res, await checkNativeRelease(data.agent))
     if (url.pathname === '/api/agents/package') return reply(res, await latestAgentPackage(data.agent))
     if (url.pathname === '/api/agents/install') {
-      await installAgentPackage(data.agent, data.version, managedRuntimes)
+      const job = installer.start(data.agent, data.version)
+      if (data.background === true) return reply(res, job.view, 202)
+      await job.done
+      if (job.view.status === 'failed') throw Error(job.view.error)
       return reply(res, await inspectAgentVersions(data.agent, managedRuntimes))
+    }
+    if (url.pathname === '/api/agents/install-status') {
+      if (typeof data.id !== 'string') throw Error('缺少安装记录。')
+      return reply(res, installer.status(data.agent, data.id))
     }
     if (url.pathname === '/api/agents/launcher') {
       const versions = await inspectAgentVersions(data.agent, managedRuntimes)

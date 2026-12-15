@@ -14,7 +14,6 @@ const npmPackages = {
   codex: '@openai/codex', claude: '@anthropic-ai/claude-code', dsh: '@deepseek-ai/dsh',
 }
 const versionsPattern = /^\d+\.\d+\.\d+(?:-[\da-z.-]+)?$/i
-const installing = new Map()
 const launcherKinds = new Set(['binary', 'node', 'dsh-desktop'])
 const dshExecutable = 'DeepSeek Harness.exe'
 const workbenchAgy = fileURLToPath(new URL('../../work/agent-workbench-runtime/agy.exe', import.meta.url))
@@ -327,31 +326,60 @@ export async function latestAgentPackage(agent) {
 export async function installAgentPackage(agent, version, folder) {
   const manifest = await latestAgentPackage(agent)
   if (manifest.version !== version) throw Error('发布版本已更新，请重新检查后再安装。')
-  const key = agent + ':' + version
-  if (installing.has(key)) return installing.get(key)
-  const installation = (async () => {
-    const root = join(folder, agent)
-    const preferred = join(root, version)
-    const existing = npmLauncher(agent, preferred, version)
-    if (existing && await versionOf(agent, existing) === version) return
-    const target = existsSync(preferred) ? join(root, version + '-workbench-' + randomUUID().slice(0, 8)) : preferred
-    if (process.platform === 'win32' && !isFile(join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js'))) {
-      throw Error('当前 Node 安装未提供 npm，请先使用官方安装入口。')
+  const root = join(folder, agent)
+  const preferred = join(root, version)
+  const existing = npmLauncher(agent, preferred, version)
+  if (existing && await versionOf(agent, existing) === version) return
+  const target = existsSync(preferred) ? join(root, version + '-workbench-' + randomUUID().slice(0, 8)) : preferred
+  if (process.platform === 'win32' && !isFile(join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js'))) {
+    throw Error('当前 Node 安装未提供 npm，请先使用官方安装入口。')
+  }
+  mkdirSync(root, { recursive: true })
+  const staging = mkdtempSync(join(root, '.install-'))
+  const args = ['install', '--prefix', staging, '--registry=https://registry.npmjs.org',
+    '--no-audit', '--no-fund', '--save-exact', manifest.name + '@' + version]
+  const npm = join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js')
+  try {
+    await exec(isFile(npm) ? process.execPath : 'npm', isFile(npm) ? [npm, ...args] : args, { windowsHide: true, timeout: 600000 })
+  } catch (error) {
+    const code = /(?:npm (?:error|ERR!) code )([A-Z][A-Z0-9_]{1,35})\b/i.exec(error.stderr || '')?.[1]
+    const reason = error.killed ? '安装超过 10 分钟' : code
+    throw Error('npm 安装未成功。当前使用的版本保持原样。' + (reason ? '（' + reason + '）' : ''))
+  }
+  const installed = npmLauncher(agent, staging, version)
+  if (!installed || await versionOf(agent, installed) !== version) throw Error('已下载的启动程序未通过版本检查。')
+  renameSync(staging, target)
+}
+
+// A desktop window can disconnect during a large download. Track a single
+// job per agent, independently of the lifetime of the initiating HTTP request.
+export function createAgentInstaller(folder, install = installAgentPackage) {
+  const jobs = new Map()
+  function start(agent, version) {
+    if (!Object.hasOwn(npmPackages, agent) || typeof version !== 'string' ||
+        version.length > 80 || !versionsPattern.test(version)) throw Error('请重新检查 Agent 发布版本。')
+    const current = jobs.get(agent)
+    if (current?.view.status === 'installing') {
+      if (current.view.version !== version) throw Error('该 Agent 已在安装另一个版本。')
+      return current
     }
-    mkdirSync(root, { recursive: true })
-    const staging = mkdtempSync(join(root, '.install-'))
-    const args = ['install', '--prefix', staging, '--registry=https://registry.npmjs.org',
-      '--no-audit', '--no-fund', '--save-exact', manifest.name + '@' + version]
-    const npm = join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js')
-    try {
-      await exec(isFile(npm) ? process.execPath : 'npm', isFile(npm) ? [npm, ...args] : args, { windowsHide: true, timeout: 600000 })
-    } catch { throw Error('npm 安装未成功。当前使用的版本保持原样。') }
-    const installed = npmLauncher(agent, staging, version)
-    if (!installed || await versionOf(agent, installed) !== version) throw Error('已下载的启动程序未通过版本检查。')
-    renameSync(staging, target)
-  })()
-  installing.set(key, installation)
-  try { await installation } finally { installing.delete(key) }
+    const view = { agent, version, id:randomUUID(), status:'installing', started:Date.now() }
+    const done = Promise.resolve().then(() => install(agent, version, folder)).then(() => {
+      view.status = 'done'
+    }, error => {
+      view.status = 'failed'
+      view.error = error?.code || error?.cause ? '安装未完成，请检查网络和目录权限。' : error?.message || '安装未完成。'
+    })
+    const job = { view, done }
+    jobs.set(agent, job)
+    return job
+  }
+  function status(agent, id) {
+    const view = jobs.get(agent)?.view
+    if (id !== undefined && (!view || view.id !== id)) throw Error('安装记录已更新，请重新检测版本。')
+    return view
+  }
+  return { start, status, busy:() => [...jobs.values()].some(job => job.view.status === 'installing') }
 }
 
 // Keep the existing launcher order. Only an otherwise empty first scan may

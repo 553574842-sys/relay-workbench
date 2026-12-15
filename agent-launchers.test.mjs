@@ -3,7 +3,44 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { codexStoreUpdate, nativeRelease, probeAgentLaunchers } from './agent-launchers.mjs'
+import { codexStoreUpdate, nativeRelease, probeAgentLaunchers, createAgentInstaller } from './agent-launchers.mjs'
+
+test('the same install survives client reconnects, holds the upgrade lock and allows retry after failure',async()=>{
+  const attempts=[]
+  const installer=createAgentInstaller('isolated',(agent,version,folder)=>new Promise((accept,reject)=>{
+    attempts.push({agent,version,folder,accept,reject})
+  }))
+  const start=()=>installer.start('dsh','0.3.0-rc.2')
+  assert.throws(()=>installer.start('other','1.2.3'))
+  assert.throws(()=>installer.start('dsh','--invalid'))
+  assert.equal(installer.busy(),false)
+  const first=start()
+  assert.equal(installer.busy(),true)
+  assert.throws(()=>installer.start('dsh','0.3.0'),/另一个版本/)
+  assert.throws(()=>installer.status('codex',first.view.id))
+  await Promise.resolve()
+  assert.equal(start().view.id,first.view.id)
+  assert.equal(attempts.length,1)
+  assert.equal(attempts[0].folder,'isolated')
+  assert.equal(installer.status('dsh',first.view.id).status,'installing')
+  const other=installer.start('claude','2.1.347')
+  attempts[0].reject(Object.assign(Error('private error'),{code:'EPERM'}))
+  await first.done
+  assert.equal(installer.busy(),true)
+  assert.equal(installer.status('dsh').status,'failed')
+  assert.doesNotMatch(installer.status('dsh').error,/private/)
+  attempts[1].accept()
+  await other.done
+  assert.equal(installer.busy(),false)
+  const retry=start()
+  assert.notEqual(first.view.id,retry.view.id)
+  assert.throws(()=>installer.status('dsh',first.view.id))
+  await Promise.resolve()
+  attempts[2].accept()
+  await retry.done
+  assert.equal(installer.status('dsh',retry.view.id).status,'done')
+  assert.equal(installer.busy(),false)
+})
 
 test('first scan finds one managed CLI and never replaces an existing or broken selection', async t => {
   const root = mkdtempSync(join(tmpdir(), 'relay-cli-scan-'))

@@ -1555,6 +1555,23 @@
       actions.append(check)
     }
     if (!['antigravity', 'grokbot'].includes(agent.agent)) {
+      async function followInstallation(job) {
+        agent.installation = job
+        fetchPackage.disabled = load.disabled = true
+        try {
+          while (job.status === 'installing') {
+            const seconds = Math.max(0, Math.floor((Date.now() - job.started) / 1000))
+            result.textContent = '正在安装 ' + agent.label + ' ' + job.version + ' · ' + seconds + ' 秒'
+            await new Promise(resolve => setTimeout(resolve, 2000))
+            if (!section.isConnected) return
+            job = await api('agents/install-status', { agent: agent.agent, id: job.id })
+            agent.installation = job
+          }
+          if (job.status === 'failed') throw Error(job.error)
+          showVersions(await api('agents/versions', { agent: agent.agent }))
+        } catch (error) { result.textContent = error.message }
+        finally { fetchPackage.disabled = load.disabled = false }
+      }
       const fetchPackage = button('检查 npm 发布版', async () => {
         fetchPackage.disabled = true
         packageResult.textContent = '正在检查发布版本…'
@@ -1563,7 +1580,10 @@
           const install = button('安装到工作台', async () => {
             install.disabled = true
             result.textContent = '正在安装 ' + info.name + ' ' + info.version + '…'
-            try { showVersions(await api('agents/install', { agent: agent.agent, version: info.version })) }
+            try {
+              const job = await api('agents/install', { agent: agent.agent, version: info.version, background: true })
+              await followInstallation(job)
+            }
             catch (error) { result.textContent = error.message }
             finally { install.disabled = false }
           }, 'secondary')
@@ -1572,6 +1592,9 @@
         finally { fetchPackage.disabled = false }
       }, 'secondary')
       actions.append(fetchPackage)
+      if (agent.installation?.status === 'installing') void followInstallation(agent.installation)
+      else if (agent.installation?.status === 'failed') result.textContent = agent.installation.error
+      else if (agent.installation?.status === 'done') result.textContent = '已安装 ' + agent.installation.version + '，可检测已安装版本。'
     }
     section.append(element('h4', '安装与版本'), actions, packageResult, result)
     return section

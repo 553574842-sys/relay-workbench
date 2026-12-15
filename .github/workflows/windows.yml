@@ -66,7 +66,7 @@ jobs:
           retention-days: 14
       - name: Verify fresh installations of four real CLIs without accounts
         if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
-        timeout-minutes: 12
+        timeout-minutes: 18
         run: |
           $head=git rev-parse HEAD
           if ($env:GITHUB_EVENT_NAME -ne 'workflow_dispatch') {

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
-import {copyFileSync, mkdirSync, readFileSync} from 'node:fs'
+import {copyFileSync, mkdirSync, readFileSync, readdirSync} from 'node:fs'
 import {createHash} from 'node:crypto'
 import {join, resolve, sep} from 'node:path'
+import {setTimeout as delay} from 'node:timers/promises'
 
 // Run only on an ephemeral Windows host. Do not pass account, CI, package
 // manager or WORKBENCH_* launcher variables to the desktop or its children.
@@ -20,9 +21,20 @@ export function cleanAgentEnvironment(data,port) {
     OS:'Windows_NT',PROCESSOR_ARCHITECTURE:'AMD64',TEMP:temp,TMP:temp,
     USERPROFILE:home,HOME:home,LOCALAPPDATA:local,APPDATA:roaming,
     NPM_CONFIG_USERCONFIG:join(home,'empty.npmrc'),NPM_CONFIG_CACHE:join(temp,'npm-cache'),
+    NPM_CONFIG_FETCH_TIMEOUT:'45000',NPM_CONFIG_FETCH_RETRIES:'2',NPM_CONFIG_FETCH_RETRY_MINTIMEOUT:'1500',
     CI:'1',CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1',DISABLE_AUTOUPDATER:'1',
     WORKBENCH_DATA:data,WORKBENCH_PORT:port,WORKBENCH_CC_SWITCH_DB:join(data,'empty.db')
   }
+}
+
+// Report only npm operation counts, never paths, registry URLs or credentials.
+function downloadProgress(env) {
+  try {
+    const dir=join(env.NPM_CONFIG_CACHE,'_logs')
+    const file=readdirSync(dir).filter(f=>f.endsWith('.log')).sort().at(-1)
+    const text=readFileSync(join(dir,file),'utf8')
+    return {requests:(text.match(/http fetch/g)||[]).length,installSteps:(text.match(/info run/g)||[]).length}
+  } catch { return {} }
 }
 
 export async function verifyInstalledAgents({data,env,api,restart}) {
@@ -40,7 +52,19 @@ export async function verifyInstalledAgents({data,env,api,restart}) {
   for (const agent of names.slice(0,3)) {
     const {name,version}=await api('agents/package',{agent})
     console.log('Installing',name,version)
-    const versions=await api('agents/install',{agent,version})
+    const request={agent,version,background:true}
+    let job=await api('agents/install',request)
+    assert.equal(job.status,'installing')
+    assert.equal((await api('agents/install',request)).id,job.id)
+    assert.equal((await api('agents')).find(r=>r.agent===agent).installation.id,job.id)
+    for(let poll=1; job.status==='installing'; poll++){
+      assert.ok(poll<=330,'Installation exceeded server time limit')
+      await delay(2000)
+      job=await api('agents/install-status',{agent,id:job.id})
+      if(poll%15===0||job.status!=='installing')console.log(agent,job.status,Math.round((Date.now()-job.started)/1000),'seconds',downloadProgress(env))
+    }
+    assert.equal(job.status,'done',job.error)
+    const versions=await api('agents/versions',{agent})
     assert.equal(versions.length,1)
     const [row]=versions
     assert.equal(row.version,version)
