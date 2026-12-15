@@ -89,7 +89,7 @@ export function createStorage(db, storage, bundle) {
       const entries = [{ id: writer.id, label: '修改目录', tree: review?.tree }]
       for (const saved of reviewerRows.all(row.id)) {
         const { directory, tree } = JSON.parse(saved.workspace)
-        const id = relative(realpathSync(storage), directory).split(/[\\/]/)[0]
+        const id = relative(realpathSync.native(storage), directory).split(/[\\/]/)[0]
         if (workspaceId.test(id)) entries.push({ id, label: '审查 #' + saved.run, tree })
       }
       for (const entry of entries) {

@@ -1,7 +1,10 @@
 import { spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { copyFileSync, lstatSync, readFileSync, readlinkSync, openSync, closeSync, fstatSync, writeSync, ftruncateSync, mkdirSync, mkdtempSync, realpathSync, unlinkSync, rmdirSync } from 'node:fs'
+import { copyFileSync, lstatSync, readFileSync, readlinkSync, openSync, closeSync, fstatSync, writeSync, ftruncateSync, mkdirSync, mkdtempSync, realpathSync as fsRealpath, unlinkSync, rmdirSync } from 'node:fs'
 import { isAbsolute, join, relative, sep } from 'node:path'
+
+// Git and fs.promises.realpath expand Windows 8.3 aliases. Use that same identity for every ownership check.
+const realpathSync=fsRealpath.native
 
 function git(cwd, args, { index, input, message = 'Git 操作失败' } = {}) {
   const env = { ...process.env, GIT_OPTIONAL_LOCKS: '0' }
@@ -9,7 +12,7 @@ function git(cwd, args, { index, input, message = 'Git 操作失败' } = {}) {
     delete env[key]
   }
   if (index) env.GIT_INDEX_FILE = index
-  const result = spawnSync('git', ['--literal-pathspecs', ...(index ? ['-c', 'core.splitIndex=false'] : []), ...args], {
+  const result = spawnSync('git', ['--literal-pathspecs', ...(process.platform==='win32'?['-c','core.longpaths=true']:[]), ...(index ? ['-c', 'core.splitIndex=false'] : []), ...args], {
     cwd, env, input, windowsHide: true, maxBuffer: 32 * 1024 * 1024, timeout: 30000,
   })
   if (result.status !== 0 || result.error) {
@@ -33,8 +36,17 @@ export function createGitWorkspace(cwd, storage, recordedBase) {
   const id = randomUUID()
   const root = join(folder, id)
   if (!outside(relative(origin, root))) throw Error('独立工作区需要存放在原 Git 项目目录之外。')
-  git(origin, ['-c', 'core.hooksPath=' + root + '-no-hooks', '-c', 'submodule.recurse=false', 'worktree', 'add', '--detach', '--', root, base],
+  const options = ['-c', 'core.hooksPath=' + root + '-no-hooks', '-c', 'submodule.recurse=false']
+  // Git for Windows can reject the absolute GIT_DIR passed to the child checkout
+  // even with core.longpaths. Run from the new worktree with implicit .git instead.
+  const separate = process.platform === 'win32' && Buffer.byteLength(join(root, '.git')) >= 210
+  git(origin, [...options, 'worktree', 'add', '--detach', ...(separate ? ['--no-checkout'] : []), '--', root, base],
     { message: '无法创建独立 Git 工作区。' })
+  if (separate) {
+    if (rootOf(root) !== root || revision(root, 'HEAD') !== base) throw Error('独立工作区路径或提交已变更。')
+    git(root, [...options, 'read-tree', base], { message: '无法初始化独立工作区索引。' })
+    git(root, [...options, 'checkout-index', '--all', '--index'], { message: '无法检出独立工作区文件。' })
+  }
   return { id, origin, base, root, cwd: join(root, subdir), subdir }
 }
 
@@ -171,7 +183,7 @@ export function applicationFiles(origin, review) {
     if (outside(relative(origin, name))) throw Error('文件位于项目目录之外。')
     const info = lstatSync(name, { throwIfNoEntry: false })
     if (!info) return null
-    if (realpathSync(join(name, '..')) !== join(name, '..')) throw Error('文件目录已重定向。')
+    if (fsRealpath(join(name, '..')) !== join(name, '..')) throw Error('文件目录已重定向。')
     if (!info.isFile() && !info.isSymbolicLink()) throw Error('目标文件类型已变化。')
     const hash = createHash('sha256').update(String(info.mode) + ':')
     return hash.update(info.isSymbolicLink() ? readlinkSync(name) : readFileSync(name)).digest('hex')

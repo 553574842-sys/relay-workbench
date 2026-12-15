@@ -10,7 +10,7 @@ import {zstdCompressSync} from 'node:zlib'
 import {createSessionHistory} from './session-history.mjs'
 
 function sample(t){
-  const home=mkdtempSync(join(realpathSync(tmpdir()),'relay-acp-test-'))
+  const home=mkdtempSync(join(realpathSync.native(tmpdir()),'relay-acp-test-'))
   t.after(()=>rmSync(home,{recursive:true,force:true}))
   const dir=(...parts)=>{const p=join(home,...parts);mkdirSync(p,{recursive:true});return p}
   const cwd=dir('只读 测试'),id=randomUUID(),other=dir('other')

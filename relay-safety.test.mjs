@@ -10,7 +10,7 @@ import { execFileSync } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createServer } from 'node:net'
 import { once } from 'node:events'
-const root=mkdtempSync(join(realpathSync(tmpdir()), 'relay-safety-'))
+const root=mkdtempSync(join(realpathSync.native(tmpdir()), 'relay-safety-'))
 const data=join(root,'data')
 const repo=join(root,'repo')
 mkdirSync(repo)

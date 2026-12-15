@@ -166,7 +166,7 @@ async function inspect({ agent, file }) {
     const version = hash([id, cwd, actual, info.size, info.mtimeMs, info.ino].join('\0'))
     const item = { id, version, agent, cwd: available ? actual : cwd, available: !!available, updated: info.mtimeMs,
       title: title || basename(cwd) + ' · ' + sid.slice(0,8), shortId: sid.slice(0,8) }
-    return { item, agent, file, canonical, sid, size: info.size, ino: info.ino }
+    return { item, agent, file, canonical, sid, recordedCwd:cwd, size: info.size, ino: info.ino }
   } finally { await fd.close() }
 }
 
@@ -425,6 +425,11 @@ export function createSessionHistory({ dataDir, native = {}, codex = process.env
     return { page, restore, item: entry.item, fork: entry.rows ? undefined : { path: entry.canonical, id: entry.sid } }
   }
   async function nativeActivity(cwd, managed, since=Date.now()-30*60*1000) {
+    if(cwd!=null){
+      if(!localPath(cwd))return []
+      cwd=await realpath(cwd).catch(()=>null)
+      if(!cwd)return []
+    }
     const records=[]
     for(const source of await acpSources(native,new Set())){
       if(managed.has(source.sid))continue
@@ -443,6 +448,9 @@ export function createSessionHistory({ dataDir, native = {}, codex = process.env
   }
   // This view only reads recent log tails in one explicitly selected project.
   async function activity(cwd, managed = new Set(), since = Date.now() - 30 * 60 * 1000) {
+    if(!localPath(cwd))return []
+    cwd=await realpath(cwd).catch(()=>null)
+    if(!cwd)return []
     const sources = [], warnings = new Set(), recent = []
     await Promise.all([
       files(join(codex,'sessions'),3,'codex',sources,warnings),
@@ -478,7 +486,7 @@ export function createSessionHistory({ dataDir, native = {}, codex = process.env
           const row = parse(raw)
           if (!row || row.isSidechain || row.isMeta) continue
           const claude = item.agent === 'claude'
-          if (claude && (row.sessionId !== entry.sid || (row.cwd && resolve(row.cwd) !== cwd))) continue
+          if (claude && (row.sessionId !== entry.sid || (row.cwd && resolve(row.cwd) !== cwd && resolve(row.cwd)!==entry.recordedCwd))) continue
           const kind = !claude && row.type === 'event_msg' && row.payload?.type
           const message = decode(row,item.agent)
           const time = Date.parse(row.timestamp)

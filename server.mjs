@@ -17,7 +17,7 @@ import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { DatabaseSync } from 'node:sqlite'
-import { mkdirSync, realpathSync, statSync, readFileSync } from 'node:fs'
+import { mkdirSync, realpathSync as fsRealpath, statSync, readFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { agents as existingAgents, runCodex, runClaude } from './agents.mjs'
@@ -55,6 +55,7 @@ import { routeIssue, ConnectionError, connectionFailure, connectionFailureText, 
 import { applyGitReview, captureGitReview, checkGitReview, createGitReviewerWorkspace, createGitWorkspace, gitReviewAlreadyApplied,
   reviewedFile, validateRelayWorkspace, validateOriginalWorkspace, workspaceMatchesTree } from './git-workspace.mjs'
 
+const realpathSync=fsRealpath.native
 const dataDir = process.env.WORKBENCH_DATA || fileURLToPath(new URL('../../work/agent-workbench-data/', import.meta.url))
 const gitWorkspaces = join(dataDir, 'git-workspaces')
 mkdirSync(dataDir, { recursive: true })

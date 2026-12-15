@@ -7,12 +7,12 @@ import { rm } from 'node:fs/promises'
 import { registerHooks } from 'node:module'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createSessionHistory, sessionTodos } from './session-history.mjs'
 
 function fixture(t, cleanup = []) {
-  const root = mkdtempSync(join(realpathSync(tmpdir()), 'relay-history-'))
+  const root = mkdtempSync(join(realpathSync.native(tmpdir()), 'relay-history-'))
   t.after(async () => {
     for (const close of cleanup) await close()
     assert.equal(realpathSync(root),root)
@@ -55,6 +55,21 @@ test('local activity follows actual turns, isolates cwd, excludes managed and ol
   assert.equal(closed.length,2)
   assert.ok(closed.every(r=>r.state==='stopped'))
   assert.deepEqual(await history.activity(cwd,new Set(),Date.now()+1000),[])
+})
+
+test('short Windows temp aliases match the canonical project and exclude unrelated Claude rows',async t=>{
+  const {cwd,path,history,claude}=fixture(t)
+  const selected=join(tmpdir(),relative(realpathSync.native(tmpdir()),cwd))
+  const sid=randomUUID(), file=path(join(claude,'projects','a'),sid)
+  const row={cwd:selected,sessionId:sid,timestamp:new Date().toISOString()}
+  write(file,[{...row,type:'user',message:{role:'user',content:'review'}},
+    {...row,cwd:claude,type:'assistant',message:{stop_reason:'end_turn'}}])
+  for(const project of [cwd, selected]){
+    const result=await history.activity(project)
+    assert.deepEqual(result.map(item=>item.state),['running'])
+  }
+  assert.deepEqual(await history.activity(claude),[])
+  assert.deepEqual(await history.activity(join(cwd,'missing')),[])
 })
 
 test('lists top-level Codex, Claude and routed history, never tools, internal prompts or sidechains',async t=>{
