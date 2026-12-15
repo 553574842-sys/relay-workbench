@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { DatabaseSync } from 'node:sqlite'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createAgentConnections, sameRelayRoute, routeIssue, connectionFailure, connectionFailureText, connectionTimeline } from './agent-connections.mjs'
@@ -33,6 +33,59 @@ test('relay preview reports component changes and never infers equality from lab
   assert.equal(inspect({ ...saved, revision:'new' }), null)
   assert.ok(inspect(undefined))
   assert.doesNotMatch(JSON.stringify(inspect(saved)),/old|new|native/)
+})
+
+test('legacy DSH diagnosis proves appended grants with the complete original hash and never permits dispatch', t => {
+  const home = mkdtempSync(join(tmpdir(), 'dsh-checkpoint-'))
+  const db = new DatabaseSync(':memory:')
+  const env = ['DSH_HOME', 'WORKBENCH_DSH', 'DSH_TEST_SETTING'].map(key=>[key,process.env[key]])
+  t.after(()=>{
+    for (const [key,value] of env) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key]=value
+    }
+    db.close()
+    rmSync(home,{recursive:true,force:true})
+  })
+  process.env.DSH_HOME=home
+  process.env.WORKBENCH_DSH=process.execPath
+  delete process.env.DSH_TEST_SETTING
+  const routes=createAgentConnections(db,home)
+  const resolve=()=>routes.resolve('dsh',home)
+  const file=join(home,'.credentials.yaml')
+  const write=text=>writeFileSync(file,text)
+  const block=name=>'  example/'+name+':\n    kind: grant\n    payload:\n      token: test-secret-'+name+'\n      tag: v:1\n'
+  for(const newline of ['\n','\r\n']){
+    const initial=('version: 1\nrecords:\n'+block('prior')).replaceAll('\n',newline)
+    const extra=(block('recent')+block('another')).replaceAll('\n',newline)
+    write(initial)
+    const before=resolve()
+    const legacy={revision:before.revision,route:routes.publicRoute(before)}
+    const inspect=()=>routeIssue('dsh','DSH',legacy,resolve())
+    write(initial+extra)
+    const current=resolve()
+    const issue=inspect()
+    assert.match(issue.message,/新增了 2 条授权记录.*原断点校验一致.*无法确认账号和模型一致/)
+    assert.doesNotMatch(JSON.stringify(issue),/secret|example|credentials|[0-9a-f]{32}|dsh-checkpoint/)
+    assert.equal(sameRelayRoute(legacy,current),false)
+    assert.throws(()=>routes.ready('dsh',before,home),{code:'route_changed'})
+    assert.match(routeIssue('dsh','DSH',{...legacy,parts:before.parts},current).message,/本机登录凭据/)
+    assert.equal(readFileSync(file,'utf8'),initial+extra)
+    process.env.DSH_TEST_SETTING='changed-for-test'
+    assert.doesNotMatch(inspect().message,/新增了/)
+    delete process.env.DSH_TEST_SETTING
+    for (const altered of [
+      initial.replace('test-secret','updated')+extra,initial+extra.replace('grant','api-key'),
+      initial+extra.replace('recent','prior'),initial+extra+'refs:\n  UNRELATED: extra\n',
+      initial+extra+'#'.repeat(65536),initial+extra.replace('payload:','unknown:'),
+    ]) {
+      write(altered)
+      assert.doesNotMatch(inspect().message,/新增了/)
+      assert.ok(routeIssue('dsh','DSH',legacy,current))
+    }
+    write(initial)
+    assert.equal(inspect(),null)
+  }
 })
 
 test('DSH checkpoint checks include both overrides and disclose only the names of changed inputs', t => {

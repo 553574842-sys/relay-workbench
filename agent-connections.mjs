@@ -215,6 +215,49 @@ export function sameRelayRoute(saved, current) {
     markers.length === dshInputs.length && actual.length === markers.length &&
     dshInputs.every((_, index) => Boolean(markers[index]) && markers[index] === actual[index])
 }
+// Older DSH checkpoints have one aggregate hash. For a v1 document with
+// grant records only, an exact historical document may still be a prefix.
+// This is diagnostic only. Neither the dispatch pin nor the file is changed.
+function appendedDshGrants(saved, current) {
+  if (saved.parts || saved.route?.id !== 'native' || current.id !== 'native' ||
+      current.pinnedModel || !current.launcher || !/^[a-f0-9]{64}$/.test(saved.revision)) return 0
+  const program = [current.launcher, changeMarker(current.launcher.file)]
+  const file = join(process.env.DSH_HOME || join(homedir(), '.dsh'), '.credentials.yaml')
+  let bytes
+  try {
+    const info = statSync(file)
+    if (!info.isFile() || info.size > 65536) return 0
+    const [tracked, env] = nativeIdentity('dsh').identity
+    const index = tracked.findIndex(([path]) => path === file)
+    if (index < 0) return 0
+    bytes = readFileSync(file)
+    const revision = end => {
+      const hash = createHash('sha256').update(bytes.subarray(0, end)).digest('hex')
+      return digest(['native', program, [tracked.with(index, [file, hash]), env]])
+    }
+    if (bytes.length > 65536 || revision(bytes.length) !== current.revision) return 0
+    // Accept only the simple, flat form written by the local store. Unknown
+    // syntax, duplicate records or additional top-level settings are ambiguous.
+    const text = bytes.toString('utf8')
+    const header = /^version: 1\r?\nrecords:\r?\n/.exec(text)
+    if (!header) return 0
+    const record = /  ([\w.-]+\/[\w.-]+):\r?\n    kind: grant\r?\n    payload:\r?\n(?:      [\w-]+: [\w.:/+=-]+\r?\n)+/y
+    const keys = new Set(), ends = []
+    record.lastIndex = header[0].length
+    while (record.lastIndex < text.length) {
+      const hit = record.exec(text)
+      if (!hit || keys.has(hit[1]) || keys.size >= 32) return 0
+      keys.add(hit[1])
+      ends.push(record.lastIndex)
+    }
+    for (let n = ends.length - 2; n >= 0; n--) {
+      if (revision(ends[n]) === saved.revision) return ends.length - n - 1
+    }
+  } catch { /* Retain the generic mismatch if the file cannot be checked. */ }
+  finally { bytes?.fill(0) }
+  return 0
+}
+
 export function routeIssue(agent, label, saved, current) {
   if (current.problem) return { agent, message: label + ' · ' + current.problem.message }
   if (!saved?.revision) return { agent, message: label + ' 缺少原连接记录，不能自动续跑。' }
@@ -231,6 +274,11 @@ export function routeIssue(agent, label, saved, current) {
       }
     }
     if (saved.parts?.[key] && current.parts?.[key] && saved.parts[key] !== current.parts[key]) differences.push(name)
+  }
+  if (agent === 'dsh' && !differences.length) {
+    const count = appendedDshGrants(saved, current)
+    if (count) return { agent, message: label + ' · 本机登录文件新增了 ' + count +
+      ' 条授权记录，追加前的内容与原断点校验一致。仅凭这项变化无法确认账号和模型一致。已保留断点，请勿删除登录信息。' }
   }
   const reason = differences.length ? differences.join('、') + '发生变化' : '连接指纹变化，原记录不足以确定具体差异'
   const missingModel = agent === 'dsh' && !saved.route?.model && !current.model && saved.route?.id === current.id
