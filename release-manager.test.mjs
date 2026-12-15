@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {DatabaseSync} from 'node:sqlite'
-import {mkdtempSync,readFileSync,writeFileSync,rmSync,mkdirSync} from 'node:fs'
+import fs,{mkdtempSync,readFileSync,writeFileSync,rmSync,mkdirSync,readdirSync} from 'node:fs'
+import {syncBuiltinESMExports} from 'node:module'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {hash,newer,releaseChannel,repository} from './release-channel.mjs'
@@ -80,6 +81,153 @@ test('idle upgrade and rollback keep the bound directory, backups and new record
   assert.equal(db.prepare('SELECT count(*) AS n FROM projects').get().n,2)
   assert.equal(boot().view().automatic,false)
 })
+function lockExecutable(t,exe){
+  const original=fs.renameSync
+  let locked=true
+  const move=t.mock.method(fs,'renameSync',(source,target)=>{
+    if(locked && target===exe)throw Object.assign(Error('desktop open'),{code:'EBUSY'})
+    return original(source,target)
+  })
+  syncBuiltinESMExports()
+  t.after(()=>{move.mock.restore();syncBuiltinESMExports()})
+  return value=>{locked=value}
+}
+
+test('a blocked upgrade or rollback backs up all later writes before retrying',async t=>{
+  const {db,exe,dataDir,boot}=sandbox(t)
+  const snapshots=()=>readdirSync(join(dataDir,'updates')).filter(name=>name.endsWith('.sqlite'))
+  const rows=file=>{
+    const copy=new DatabaseSync(file,{readOnly:true})
+    try{return copy.prepare('SELECT name FROM projects ORDER BY rowid').all().map(r=>r.name)}
+    finally{copy.close()}
+  }
+  const lock=lockExecutable(t,exe)
+  const updater=boot()
+  const candidate=await updater.manage({action:'check'})
+  await updater.manage({action:'install',confirm:true,sha256:candidate.sha256})
+  assert.equal(updater.tick(true),false)
+  assert.equal(updater.tick(true),false)
+  assert.equal(updater.tick(true),false)
+  assert.equal(snapshots().length,1,'a retry without changes must reuse the snapshot')
+  assert.deepEqual(readFileSync(exe),oldExe)
+  assert.equal(updater.tick(false),false)
+  db.exec("INSERT INTO projects VALUES('during upgrade')")
+  lock(false)
+  assert.equal(updater.tick(true),false)
+  assert.equal(updater.tick(true),true)
+  const next=boot({version,bundle,commit})
+  const prior=next.view().backup
+  assert.deepEqual(rows(prior),['original','during upgrade'])
+  lock(true)
+  await next.manage({action:'rollback',confirm:true,sha256:next.view().previousHash})
+  assert.equal(next.tick(true),false)
+  assert.equal(next.tick(true),false)
+  const other=new DatabaseSync(join(dataDir,'workbench.sqlite'))
+  try{other.exec("INSERT INTO projects VALUES('during rollback')")}finally{other.close()}
+  lock(false)
+  assert.equal(next.tick(true),true)
+  const last=boot()
+  assert.notEqual(last.view().backup,prior)
+  assert.deepEqual(rows(prior),['original','during upgrade'])
+  assert.deepEqual(rows(last.view().backup),['original','during upgrade','during rollback'])
+  assert.deepEqual(readFileSync(exe),oldExe)
+})
+
+test('a concurrent commit between backup and replacement postpones the switch, a damaged snapshot is not reused',async t=>{
+  const {db,exe,boot,dataDir}=sandbox(t)
+  const updater=boot()
+  const {sha256}=await updater.manage({action:'check'})
+  await updater.manage({action:'install',sha256,confirm:true})
+  const exec=db.exec.bind(db)
+  let race=true
+  t.mock.method(db,'exec',sql=>{
+    if(race && sql==='BEGIN IMMEDIATE'){
+      race=false
+      const other=new DatabaseSync(join(dataDir,'workbench.sqlite'))
+      try{other.exec("INSERT INTO projects VALUES('during backup')")}finally{other.close()}
+    }
+    return exec(sql)
+  })
+  assert.equal(updater.tick(true),false)
+  assert.equal(updater.tick(true),false)
+  assert.deepEqual(readFileSync(exe),oldExe)
+  assert.equal(updater.view().queued,'install')
+  const lock=lockExecutable(t,exe)
+  const folder=join(dataDir,'updates')
+  const old=new Set(readdirSync(folder))
+  assert.equal(updater.tick(true),false)
+  const fresh=readdirSync(folder).find(name=>!old.has(name))
+  assert.ok(fresh)
+  writeFileSync(join(folder,fresh),'truncated')
+  lock(false)
+  assert.equal(updater.tick(true),true)
+  const copy=new DatabaseSync(boot({version,bundle,commit}).view().backup,{readOnly:true})
+  try{assert.equal(copy.prepare('SELECT count(*) AS n FROM projects').get().n,2)}finally{copy.close()}
+})
+
+test('a real SQLite writer delays replacement and a timed out update stays cancelled after unlock',async t=>{
+  for(const timeout of [false,true]){
+    const {db,exe,installed,dataDir,boot}=sandbox(t)
+    db.exec('PRAGMA journal_mode=WAL')
+    let time=1000
+    const updater=createUpdater({db,dataDir,installed,channel:fake(),now:()=>time})
+    await updater.manage({action:'auto',enabled:true,confirm:true})
+    const writer=new DatabaseSync(join(dataDir,'workbench.sqlite'))
+    try {
+      writer.exec("BEGIN IMMEDIATE;INSERT INTO projects VALUES('new work')")
+      assert.equal(updater.tick(true),false)
+      assert.equal(updater.tick(true),false)
+      assert.equal(updater.view().queued,'install')
+      assert.deepEqual(readFileSync(exe),oldExe)
+      if(timeout){
+        time+=61000
+        assert.equal(updater.tick(true),false)
+        assert.equal(updater.view().queued,undefined)
+        assert.equal(updater.view().automatic,false)
+        assert.match(updater.view().message,/数据库仍在使用/)
+      }
+      writer.exec('COMMIT')
+    } finally {writer.close()}
+    assert.equal(updater.tick(true),!timeout)
+    assert.equal(updater.working(),false)
+    if(timeout){
+      assert.deepEqual(readFileSync(exe),oldExe)
+      assert.equal(boot().view().automatic,false)
+      assert.match(boot().view().message,/数据库仍在使用/)
+    }else{
+      assert.deepEqual(readFileSync(exe),newerExe)
+      const copy=new DatabaseSync(boot({version,bundle,commit}).view().backup,{readOnly:true})
+      try{assert.equal(copy.prepare('SELECT count(*) AS n FROM projects').get().n,2)}finally{copy.close()}
+    }
+  }
+})
+
+test('an unwritable switch record or failed commit leaves the verified original in place',async t=>{
+  for(const blocked of ['record','commit']){
+    const {db,exe,boot}=sandbox(t)
+    const updater=boot()
+    const {sha256}=await updater.manage({action:'check'})
+    await updater.manage({action:'install',confirm:true,sha256})
+    if(blocked==='record'){
+      db.exec(`CREATE TRIGGER reject_switch BEFORE INSERT ON relay_updates
+        WHEN json_extract(NEW.state,'$.current.version')='v1.10.0'
+        BEGIN SELECT RAISE(ABORT,'record unavailable'); END;`)
+    }else{
+      const exec=db.exec.bind(db)
+      t.mock.method(db,'exec',sql=>{
+        if(sql==='COMMIT')throw Error('commit unavailable')
+        return exec(sql)
+      })
+    }
+    updater.tick(true)
+    assert.equal(updater.tick(true),false)
+    assert.deepEqual(readFileSync(exe),oldExe)
+    assert.equal(db.isTransaction,false)
+    assert.equal(boot().view().previous,undefined)
+    assert.match(boot().view().message,/无法切换版本/)
+  }
+})
+
 test('automatic updating requires opt-in, supports cancellation and checks both cached and running programs',async t=>{
   const {exe,installed,boot}=sandbox(t)
   const updater=boot()

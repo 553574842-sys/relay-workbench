@@ -4,6 +4,7 @@ import {randomUUID} from 'node:crypto'
 import {newer,releaseChannel,fileHash,hash} from './release-channel.mjs'
 
 const digest=/^[a-f0-9]{64}$/
+const databaseBusy=error=>error.code==='ERR_SQLITE_ERROR' && [5,6].includes(error.errcode & 255)
 function safeFile(file) {
   const info=lstatSync(file)
   if(!info.isFile()||info.isSymbolicLink()||info.size>200*1024*1024)throw Error('程序文件已变化，请重新核对。')
@@ -39,8 +40,18 @@ export function createUpdater({db,dataDir,installed,channel=releaseChannel(),now
   db.exec('CREATE TABLE IF NOT EXISTS relay_updates (install TEXT PRIMARY KEY, state TEXT NOT NULL)')
   const save=db.prepare('INSERT OR REPLACE INTO relay_updates VALUES(?,?)')
   const state=JSON.parse(db.prepare('SELECT state FROM relay_updates WHERE install=?').get(key)?.state||'{}')
-  const persist=()=>save.run(key,JSON.stringify(state))
-  let checking=false,queued,found,deadline
+  let checking=false,queued,found,deadline,pendingSave=false
+  function persist(){
+    save.run(key,JSON.stringify(state))
+    pendingSave=false
+  }
+  function saveWhenReady(){
+    try { persist() }
+    catch(error){
+      if(!databaseBusy(error))throw error
+      pendingSave=true
+    }
+  }
   const base={version,bundle,commit}
   const original=fileHash(exe)
   if(state.current?.sha256!==original) {
@@ -79,7 +90,7 @@ export function createUpdater({db,dataDir,installed,channel=releaseChannel(),now
     }catch(e){
       state.checked=now()
       state.message='检查未完成。'+String(e.message).slice(0,200)
-    }finally{checking=false;persist()}
+    }finally{checking=false;saveWhenReady()}
   }
   async function manage(input) {
     const {action,confirm,sha256}=input
@@ -123,6 +134,28 @@ export function createUpdater({db,dataDir,installed,channel=releaseChannel(),now
       }
     }
   }
+  // Windows may keep the desktop executable open for several retries. A
+  // project can still change in this interval, including through another
+  // SQLite connection. Reuse a backup only for the exact same database state.
+  const revision=db.prepare(`SELECT total_changes() || ':' || data_version || ':' || schema_version AS id
+    FROM pragma_data_version, pragma_schema_version`)
+  function backupIdentity(file) {
+    const info=lstatSync(file,{bigint:true,throwIfNoEntry:false})
+    return info?.isFile() && info.size>0n
+      ? [info.dev,info.ino,info.size,info.mtimeNs,info.ctimeNs].join(':') : null
+  }
+  function currentBackup() {
+    const id=revision.get().id
+    const cached=queued.backup
+    if(cached?.revision===id && backupIdentity(cached.file)===cached.identity)return cached
+    const folder=join(dataDir,'updates')
+    ensure(folder)
+    const file=join(folder,'before-'+randomUUID()+'.sqlite')
+    db.prepare('VACUUM INTO ?').run(file)
+    const identity=backupIdentity(file)
+    if(!identity)throw Error('未能确认项目备份，已保留当前版本。')
+    return queued.backup={file,identity,revision:id}
+  }
   function replace(next) {
     ensure(root);ensure(shelf)
     const source=archive(next.sha256)
@@ -137,26 +170,42 @@ export function createUpdater({db,dataDir,installed,channel=releaseChannel(),now
       copyFileSync(source,stage,constants.COPYFILE_EXCL)
       staged=true
       verify(stage,next.sha256)
-      if(!queued.backup){
-        const folder=join(dataDir,'updates')
-        ensure(folder)
-        const file=join(folder,'before-'+randomUUID()+'.sqlite')
-        db.prepare('VACUUM INTO ?').run(file)
-        queued.backup=file
-      }
+      const backup=currentBackup()
       verify(exe,original)
-      renameSync(stage,exe)
-      staged=false
-      state.previous=previous
-      state.current=next
-      state.message='已切换到 '+next.version+'。原项目数据已保留。'
-      state.backup=queued.backup
-      queued=undefined
-      persist()
+      // Exclude other writers until the file swap and its record agree.
+      db.exec('BEGIN IMMEDIATE')
+      try {
+        if(revision.get().id!==backup.revision || backupIdentity(backup.file)!==backup.identity)
+          throw Object.assign(Error('项目数据或备份已变化，请重试。'),{code:'EBUSY'})
+        const switched={...state,previous,current:next,backup:backup.file,
+          message:'已切换到 '+next.version+'。原项目数据已保留。'}
+        save.run(key,JSON.stringify(switched))
+        // total_changes includes our own write even if a file lock forces rollback.
+        backup.revision=revision.get().id
+        renameSync(stage,exe)
+        staged=false
+        db.exec('COMMIT')
+        Object.assign(state,switched)
+        pendingSave=false
+        queued=undefined
+      } catch(error) {
+        if(db.isTransaction)db.exec('ROLLBACK')
+        if(!staged){
+          // A failed database commit must not leave an unrecorded upgrade.
+          copyFileSync(archive(original),stage,constants.COPYFILE_EXCL)
+          staged=true
+          verify(stage,original)
+          verify(exe,next.sha256)
+          renameSync(stage,exe)
+          staged=false
+        }
+        throw error
+      }
     } finally { if(staged)unlinkSync(stage) }
   }
   function tick(idle) {
     if(checking)return false
+    if(pendingSave && !queued){saveWhenReady();return false}
     if(!queued){
       if(state.automatic&&now()-(state.checked||0)>86400000)void check(true)
       return false
@@ -167,13 +216,13 @@ export function createUpdater({db,dataDir,installed,channel=releaseChannel(),now
       replace(queued.info)
       return true
     }catch(e){
-      if(['EBUSY','EACCES','EPERM'].includes(e.code)&&now()<deadline)return false
-      state.message='无法切换版本。'+String(e.message).slice(0,200)
+      if((databaseBusy(e)||['EBUSY','EACCES','EPERM'].includes(e.code))&&now()<deadline)return false
+      state.message='无法切换版本。'+(databaseBusy(e)?'项目数据库仍在使用，请稍后重试。':String(e.message).slice(0,200))
       state.automatic=false
       queued=undefined
-      persist()
+      saveWhenReady()
       return false
     }
   }
-  return {enabled:true,manage,view,tick,working:()=>checking||!!queued}
+  return {enabled:true,manage,view,tick,working:()=>checking||!!queued||pendingSave}
 }
