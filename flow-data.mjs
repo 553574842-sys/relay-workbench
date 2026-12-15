@@ -2,7 +2,7 @@ import {DatabaseSync} from 'node:sqlite'
 import {randomUUID} from 'node:crypto'
 import {lstatSync,realpathSync} from 'node:fs'
 import {resolve,relative,isAbsolute} from 'node:path'
-import {formatReport,matchArticles,readData,request} from './scheduled-reports.mjs'
+import {formatReport,matchArticles,readData,request,sanitizeReportData as sanitize} from './scheduled-reports.mjs'
 
 export const dataNames={http:'HTTP 取数',sqlite:'SQLite 查询',knowledge:'查询知识库',report:'生成报告',webhook:'投递报告',plugin:'调用插件'}
 export const sendsData=op=>op==='webhook'||op==='plugin'
@@ -71,26 +71,19 @@ export function tableRows(cwd,node,value) {
   } finally {db.close()}
 }
 
-function sanitize(data,token) {
-  const secret=token&&process.env[token]
-  return JSON.parse(JSON.stringify(data,(key,value)=>{
-    if(/password|secret|token|cookie|api.?key|authorization|密钥|密码/i.test(key))return '[已隐藏]'
-    return secret&&typeof value==='string'?value.replaceAll(secret,'[已隐藏]'):value
-  }))
-}
 export function createDataNodes(db,fetcher=fetch) {
   db.exec('CREATE TABLE IF NOT EXISTS flow_deliveries(batch INTEGER NOT NULL, path TEXT NOT NULL, ticket TEXT UNIQUE, status INTEGER, PRIMARY KEY(batch,path))')
   const docs=db.prepare('SELECT id,title,body FROM report_documents WHERE project=? ORDER BY id DESC')
-  const lookup=(project,q)=>q?matchArticles(docs.all(project),text(q,240)):[]
+  const lookup=(project,q,capture)=>q?matchArticles(docs.all(project),text(q,240),capture):[]
   const begin=db.prepare('INSERT OR IGNORE INTO flow_deliveries(batch,path,ticket) VALUES(?,?,?)')
   const complete=db.prepare('UPDATE flow_deliveries SET status=? WHERE ticket=?')
-  return async function perform(target,batch,key,node,value,bind) {
+  return async function perform(target,batch,key,node,value,bind,capture) {
     const {op,token,url}=node
     if(op==='sqlite') return sanitize(tableRows(target.cwd,node,value))
-    if(op==='knowledge') return lookup(target.id,bind(node.query))
+    if(op==='knowledge') return lookup(target.id,bind(node.query),capture)
     if(op==='report') {
       const title=text(bind(node.title),100)
-      const sources=lookup(target.id,bind(node.query))
+      const sources=lookup(target.id,bind(node.query),capture)
       return {title,report:formatReport({name:title},value,sources),sources:sources.map(({id,title})=>({id,title}))}
     }
     if(op==='http') {

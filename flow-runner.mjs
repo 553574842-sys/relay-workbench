@@ -1,6 +1,7 @@
 import {randomUUID,createHash} from 'node:crypto'
 import {executeProgram,freezeProgram,FlowPause,display,checkedValue} from './flow-logic.mjs'
-import {createDataNodes} from './flow-data.mjs'
+import {createDataNodes,sendsData} from './flow-data.mjs'
+import {documentCheck} from './scheduled-reports.mjs'
 import {describeTest} from './suite-node.mjs'
 import {redactConnectionText} from './agent-connections.mjs'
 
@@ -29,6 +30,22 @@ export function createFlowRunner({db,workflows,transact,updated,executionProject
   const report=db.prepare("INSERT INTO run_reports VALUES(?,?,'[]')")
   const running=new Set()
   const runData=createDataNodes(db)
+  const currentDocuments=documentCheck(db)
+  const citations=db.prepare(`SELECT json_extract(f.value,'$.documents') AS versions,
+      coalesce(json_array_length(f.value,'$.output.sources'),json_array_length(f.value,'$.output')) AS used
+    FROM flow_receipts f JOIN run_reports r ON r.run=f.run
+    WHERE f.batch=? AND f.value IS NOT NULL AND json_extract(r.report,'$.flowNode.op') IN ('knowledge','report')`)
+  function documentsCurrent(project,batch) {
+    // Historical runs can still be inspected locally. A legacy citation
+    // without version evidence cannot authorize a new export.
+    return citations.all(batch).every(({versions,used})=>{
+      const refs=JSON.parse(versions||'[]')
+      return refs.length===used && currentDocuments(project,refs)
+    })
+  }
+  function requireCurrent(project,batch) {
+    if(!documentsCurrent(project,batch))throw Error('引用的知识库资料已变化或原版本无法核对，请重新运行工作流。')
+  }
 
   function record(relay,ctx,event,state='done',error='') {
     return transact(()=>{
@@ -39,7 +56,8 @@ export function createFlowRunner({db,workflows,transact,updated,executionProject
       const result={...event,run:id}
       report.run(id,JSON.stringify({summary:text.slice(0,1500),files:[],remaining:[],verification:'流程节点',
         flowNode:{key,label:step.task,bind:step.bind,op:step.op,output:event.output,iterations:event.iterations}}))
-      save.run(relay.id,key,id,state==='failed'?null:JSON.stringify(result))
+      // Keep the version proofs out of the variables visible to downstream steps.
+      save.run(relay.id,key,id,state==='failed'?null:JSON.stringify({...result,documents:ctx.documents}))
       updated()
       return result
     })
@@ -98,6 +116,7 @@ export function createFlowRunner({db,workflows,transact,updated,executionProject
     if(data.accept) {
       checkIdle(project)
       checkTool(project.id,relay.setup.program.kit)
+      requireCurrent(project.id,relay.id)
       if(relay.setup.program.external && !db.prepare('SELECT 1 FROM flow_publications WHERE id=? AND project=?').get(relay.setup.program.external,project.id))
         throw Error('发布已撤销，请停止旧请求。')
       const cwd=executionProject(project,relay.setup.workspace).cwd
@@ -161,6 +180,7 @@ export function createFlowRunner({db,workflows,transact,updated,executionProject
         const value=JSON.parse(prior.value)
         if(value.pending) return
         checkRun(prior.run)
+        delete value.documents
         return value
       },
       write(ctx,event) {
@@ -180,11 +200,13 @@ export function createFlowRunner({db,workflows,transact,updated,executionProject
       data(ctx,value,bind) {
         check()
         checkTool(project.id,setup.program.kit)
-        return runData(target,id,ctx.key,ctx.step,value,bind)
+        if(sendsData(ctx.step.op))requireCurrent(project.id,id)
+        return runData(target,id,ctx.key,ctx.step,value,bind,versions=>{ctx.documents=versions})
       },
       async invoke(ctx,step,history) {
         await prepareRecall(project,[step])
         check()
+        requireCurrent(project.id,id)
         const source=history.map(run=>{checkRun(run);return runDetail(project,run)})
         const link=connection(relay,target.cwd,step.agent)
         const started=startStep(target,step,source,true,setup.constraints,setup.snapshot,link,{
@@ -205,6 +227,7 @@ export function createFlowRunner({db,workflows,transact,updated,executionProject
     try {
       await executeProgram(setup.program,hooks)
       check()
+      requireCurrent(project.id,id)
       const reviewRecord=setup.workspace?review(setup.workspace):null
       transact(()=>{
         if(reviewRecord) workflows.saveGitReview(id,reviewRecord)
@@ -234,5 +257,5 @@ export function createFlowRunner({db,workflows,transact,updated,executionProject
     if(run.testFailure) workflows.recordTestFailure(run.id,run.testFailure)
     if(run.status==='done'||run.testFailure) save.run(relay.id,ctx.key,run.id,JSON.stringify(receipt(run)))
   }
-  return {start,preview,decide,link,finish,running}
+  return {start,preview,decide,link,finish,running,documentsCurrent}
 }

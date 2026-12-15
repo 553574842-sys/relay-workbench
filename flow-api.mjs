@@ -49,6 +49,7 @@ export function createFlowAPI(db,workflows,flows,projectFor,address) {
       const batch=Number(match[2]),saved=result.get(row.id,batch)
       if(!saved)return reply({error:'未找到本次调用。'},404)
       const done=['done','confirmed'].includes(saved.status)
+      if(done && !flows.documentsCurrent(row.project,batch))return reply({error:'引用的知识库资料已变化或原版本无法核对，请重新运行工作流。'},409)
       return reply({batch,status:saved.status,...(done&&{output:JSON.parse(last.get(batch)?.value??'null')?.output})})
     }
     if(req.method!=='POST'||match[2]||!/^application\/json\b/i.test(req.headers['content-type']||''))return reply({error:'需要 JSON 请求。'},400)

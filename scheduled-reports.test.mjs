@@ -89,3 +89,72 @@ test('captures the failing stage and skips delivery if it is disabled while coll
   assert.equal(error.steps[0].status, 'failed')
   assert.match(error.error, /HTTP 502/)
 })
+
+test('redacts nested credentials and echoed source tokens before generation, storage and delivery', async t => {
+  const secret='fixture-redaction-string'
+  const env='RELAY_TEST_SOURCE_'+process.pid
+  const previous=process.env[env]
+  t.after(()=>{ if(previous===undefined)delete process.env[env];else process.env[env]=previous })
+  process.env[env]=secret
+  let material,body
+  const {worker}=fixture(t,{
+    fetcher:async(url,opts)=>{
+      if(opts.method==='GET'){
+        assert.equal(opts.headers.authorization,'Bearer '+secret)
+        return Response.json([{amount:782,debug:'echo '+secret,meta:{password:'private-sample',accessToken:'private-access',密钥:'private-key'}}])
+      }
+      body=opts.body
+      return new Response(null,{status:204})
+    },
+    generate:async(_,input)=>{material=input;return input},
+  })
+  const saved=worker.save(1,{...baseConfig,agent:'codex',sourceToken:env})
+  worker.tick(saved.nextAt)
+  const result=await finished(worker,worker.list(1).runs[0].id)
+  assert.equal(result.status,'done')
+  for(const text of [body,result.report,material]){
+    assert.doesNotMatch(text,/private-|fixture-redaction-string/)
+    assert.match(text,/已隐藏/)
+    assert.match(text,/782/)
+  }
+})
+
+test('delivery revalidates cited documents and the selected configuration after model generation',async t=>{
+  for(const change of ['remove','edit','source','disable-enable','unrelated','other-project','same']){
+    const started=Promise.withResolvers(),resume=Promise.withResolvers()
+    let calls=0
+    const {worker}=fixture(t,{
+      fetcher:async(url,opts)=>{
+        if(opts.method==='GET')return Response.json({sum:77})
+        calls++
+        return Response.json({ok:true})
+      },
+      generate:async(_,input)=>{started.resolve();await resume.promise;return input}
+    })
+    const ref=worker.saveDocument(1,{title:'收入',body:'original'})
+    const settings={...baseConfig,agent:'claude'}
+    const {id,nextAt}=worker.save(1,settings)
+    worker.tick(nextAt)
+    await started.promise
+    if(change==='remove')worker.removeDocument(1,ref)
+    if(change==='edit')worker.saveDocument(1,{...ref,title:'收入',body:'changed'})
+    if(change==='source')worker.save(1,{...settings,id,source:'https://other.example.test/'})
+    if(change==='disable-enable'){
+      worker.save(1,{...settings,id,enabled:false})
+      worker.save(1,{...settings,id})
+    }
+    if(change==='unrelated')worker.saveDocument(1,{title:'其他',body:'another'})
+    if(change==='other-project')worker.saveDocument(2,{title:'收入',body:'changed'})
+    if(change==='same')worker.save(1,{...settings,id})
+    resume.resolve()
+    const result=await finished(worker,worker.list(1).runs[0].id)
+    const allowed=['same','unrelated','other-project'].includes(change)
+    assert.equal(calls,Number(allowed),change)
+    assert.equal(result.status,allowed?'done':'interrupted',change)
+    assert.equal(result.steps.at(-1).status,allowed?'done':'skipped',change)
+    if(!allowed){
+      assert.equal(result.report,null)
+      assert.match(result.error,/资料|配置/)
+    }
+  }
+})

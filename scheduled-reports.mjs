@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 
 const reportAgents = new Set(['template', 'codex', 'claude'])
 const minute = 60_000
@@ -66,10 +66,20 @@ function parseConfig(input) {
     sourceToken: tokenReference(input.sourceToken, '取数密钥变量'), deliveryToken: tokenReference(input.deliveryToken, '投递密钥变量') }
 }
 
-export function matchArticles(rows, query) {
+const documentVersion = row => createHash('sha256').update(JSON.stringify([row.title,row.body])).digest('hex')
+
+export function documentCheck(db) {
+  const current = db.prepare('SELECT title,body FROM report_documents WHERE project=? AND id=?')
+  return (project, versions) => versions.every(([id, version]) => {
+    const row = current.get(project,id)
+    return row && documentVersion(row) === version
+  })
+}
+
+export function matchArticles(rows, query, capture) {
   const normalize = value => value.normalize('NFKC').toLowerCase()
   const terms = [...new Set(normalize(query).split(/[\s,，、]+/u).filter(Boolean))].slice(0, 12)
-  return rows.flatMap(row => {
+  const matchesByScore = rows.flatMap(row => {
     const title = normalize(row.title)
     const body = normalize(row.body)
     const score = terms.reduce((total, term) => total + (title.includes(term) ? 2 : 0) + (body.includes(term) ? 1 : 0), 0)
@@ -80,7 +90,25 @@ export function matchArticles(rows, query) {
     return [{ id: row.id, title: row.title, excerpt: (start ? '…' : '') + row.body.slice(start, start + 480), score }]
   }).sort((a, b) => b.score - a.score || a.id - b.id).slice(0, 6)
     .map(({ score, ...reference }) => reference)
+  if (capture) {
+    const used = new Set(matchesByScore.map(item => item.id))
+    capture(rows.filter(row => used.has(row.id)).map(row => [row.id, documentVersion(row)]))
+  }
+  return matchesByScore
 }
+
+// A scheduled report must apply the same redaction as the canvas before the
+// source payload reaches a model, a saved report or the delivery endpoint.
+export function sanitizeReportData(data,...names) {
+  const secrets = names.map(name => name && process.env[name]).filter(Boolean)
+  return JSON.parse(JSON.stringify(data,(key,value)=>{
+    if (/password|secret|token|cookie|api.?key|authorization|密钥|密码/i.test(key)) return '[已隐藏]'
+    if (typeof value === 'string') for (const secret of secrets) value = value.replaceAll(secret,'[已隐藏]')
+    return value
+  }))
+}
+
+class ReportChanged extends Error {}
 
 function authorization(name) {
   if (!name) return {}
@@ -153,6 +181,8 @@ export function createScheduledReports(db, { fetcher = fetch, generate, onChange
     CREATE UNIQUE INDEX IF NOT EXISTS report_workflows_one_active ON report_runs(workflow) WHERE status = 'running';
   `)
   const workflowOne = db.prepare('SELECT * FROM report_workflows WHERE project = ? AND id = ?')
+  const currentDocuments = documentCheck(db)
+  const inFlight = new Map()
   const workflowList = db.prepare('SELECT * FROM report_workflows WHERE project = ? ORDER BY id DESC')
   const docList = db.prepare('SELECT * FROM report_documents WHERE project = ? ORDER BY id DESC')
   const runList = db.prepare(`
@@ -194,6 +224,8 @@ export function createScheduledReports(db, { fetcher = fetch, generate, onChange
         : nextReportTime(config.time, config.zone, Date.now())
     if (row) {
       db.prepare('UPDATE report_workflows SET config = ?, next_at = ? WHERE id = ?').run(JSON.stringify(config), nextAt, row.id)
+      const live=inFlight.get(row.id)
+      if (live && row.config!==JSON.stringify(config)) live.changed=true
       return { id: row.id, nextAt }
     }
     const saved = db.prepare('INSERT INTO report_workflows (project, config, next_at) VALUES (?, ?, ?)')
@@ -230,6 +262,16 @@ export function createScheduledReports(db, { fetcher = fetch, generate, onChange
   async function execute(id, row, config, key, sendReport, steps) {
     let report = null
     let running
+    let versions=[]
+    const live={changed:false}
+    inFlight.set(row.id,live)
+    function checkSources() {
+      const latest=workflowOne.get(row.project,row.id)
+      if (live.changed || latest?.config!==row.config)
+        throw new ReportChanged('运行期间关闭了投递或修改了报告配置。请核对后重新运行。')
+      if (!currentDocuments(row.project,versions))
+        throw new ReportChanged('引用的资料已修改或删除，请重新生成报告。')
+    }
     function record(status, error = null) {
       saveRun.run(status, JSON.stringify(steps), report, error, status === 'running' ? null : Date.now(), id)
       onChange?.()
@@ -246,26 +288,30 @@ export function createScheduledReports(db, { fetcher = fetch, generate, onChange
       let data, references
       await step('取数', async () => {
         const response = await request(fetcher, config.source, { method: 'GET', token: config.sourceToken, headers: { accept: 'application/json' } }, '读取数据')
-        data = await readData(response)
+        data = sanitizeReportData(await readData(response),config.sourceToken,config.deliveryToken)
         return Array.isArray(data) ? '读取 ' + data.length + ' 条记录' : '已读取 JSON 数据'
       })
       await step('查知识库', () => {
-        references = matchArticles(docList.all(row.project), config.query)
+        checkSources()
+        references = matchArticles(docList.all(row.project), config.query, used=>{versions=used})
         return references.length ? references.map(reference => '[' + reference.id + '] ' + reference.title).join('、') : '未找到匹配的资料'
       })
       await step('生成报告', async () => {
+        checkSources()
         const material = formatReport(config, data, references)
         if (config.agent === 'template') report = material
         else {
           if (!generate) throw Error('当前运行环境无法使用 Agent 生成报告。')
-          report = reportText(await generate(config, material), 24000, 'Agent 报告')
+          const generated = await generate(config, material)
+          checkSources()
+          report = reportText(generated, 24000, 'Agent 报告')
           if (references.length) report += '\n\n## 资料来源\n' + references.map(row => '- [' + row.id + '] ' + row.title).join('\n')
         }
         return config.agent === 'template' ? '已生成 Markdown 数据和资料摘要' : '已生成报告并附上资料来源'
       })
-      const latest = sendReport && JSON.parse(workflowOne.get(row.project, row.id).config)
-      if (latest?.enabled && latest.webhook === config.webhook && latest.deliveryToken === config.deliveryToken) {
+      if (sendReport && config.enabled) {
         await step('发送报告', async () => {
+          checkSources()
           const response = await request(fetcher, config.webhook, {
             method: 'POST', token: config.deliveryToken,
             headers: { 'content-type': 'application/json', 'idempotency-key': key },
@@ -275,12 +321,22 @@ export function createScheduledReports(db, { fetcher = fetch, generate, onChange
           return '接收端返回 HTTP ' + response.status
         })
       } else Object.assign(steps.at(-1), {
-        status: 'skipped', summary: sendReport ? '运行期间关闭了投递或修改了接收配置。' : '试运行只生成报告',
+        status: 'skipped', summary: '试运行只生成报告',
       })
       record('done')
     } catch (error) {
+      if (error instanceof ReportChanged) {
+        report=null
+        for (const item of steps) if (['running','pending'].includes(item.status)) {
+          Object.assign(item,{status:'skipped',summary:error.message})
+        }
+        record('interrupted',error.message)
+        return
+      }
       if (running) Object.assign(running, { status: 'failed', summary: error.message })
       record('failed', error.message)
+    } finally {
+      if (inFlight.get(row.id)===live) inFlight.delete(row.id)
     }
   }
 

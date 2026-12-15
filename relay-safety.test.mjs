@@ -538,3 +538,56 @@ test('three provider failures stop new requests and recovery requires a successf
   assert.equal((await send()).status,'done')
   assert.equal(calls.length-start,6)
 })
+
+test('knowledge changes stop pending delivery and prevent export of superseded reports',async()=>{
+  const doc=(action,fields)=>api('scheduled-reports',{project,action,...fields})
+  const query='weekly-sample'
+  const ref=await doc('save-document',{title:query,body:'original evidence'})
+  const node=(op,extra)=>({agent:'flow',mode:'review',op,fail:null,...extra})
+  const canvas=nodes=>({start:{x:20,y:40},end:{x:980,y:40},entry:'s0',inputs:{count:5},
+    nodes:nodes.map((n,i)=>({x:200+i*220,y:45,id:'s'+i,pass:i===nodes.length-1?'end':'s'+(i+1),...n}))})
+  const save=async(name,nodes)=>(await workflows('save',{name,canvas:canvas(nodes),human:false,isolated:false})).find(r=>r.name===name).id
+  const send=await save('approval test',[
+    node('knowledge',{query,bind:'refs'}),
+    node('webhook',{url:'http://127.0.0.1:1/unused',value:'{{refs.output}}'})])
+  const {batch}=await workflows('run',{id:send})
+  const rounds=async id=>{
+    for(let i=0;i<100;i++){
+      const r=await api('relay/rounds?project='+project+'&id='+id)
+      if(r.status!=='running')return r
+      await delay(50)
+    }
+    throw Error('flow timeout')
+  }
+  const paused=await rounds(batch)
+  assert.equal(paused.status,'paused')
+  const decide=(row,accept)=>api('flow/decision',{project,id:row.id,token:row.resume.token,accept})
+  await doc('save-document',{...ref,title:query,body:'new evidence'})
+  await assert.rejects(decide(paused,true),/知识库资料/)
+  assert.equal((await rounds(batch)).status,'paused')
+  await decide(paused,false)
+  assert.equal((await rounds(batch)).status,'rejected')
+  const id=await save('publication test',[node('report',{query,title:'sample',value:'{{input}}'})])
+  const manage=(action,fields)=>api('flow/publication',{project,id,action,...fields})
+  const {version}=await manage('status')
+  const published=await manage('publish',{version})
+  try {
+    assert.equal(new URL(published.url).origin,url)
+    const headers={authorization:'Bearer '+published.key,'content-type':'application/json'}
+    const response=await fetch(published.url,{method:'POST',headers,body:'{"count":1}'})
+    assert.equal(response.status,202)
+    const job=await response.json()
+    assert.equal(new URL(job.poll).origin,url)
+    const get=()=>fetch(job.poll,{headers})
+    await decide(await rounds(job.batch),true)
+    assert.equal((await rounds(job.batch)).status,'done')
+    await doc('save-document',{title:'unrelated',body:'other evidence'})
+    const result=await (await get()).json()
+    assert.match(result.output.report,/new evidence/)
+    assert.doesNotMatch(JSON.stringify(result),/original evidence|documents/)
+    await doc('remove-document',ref)
+    const denied=await get()
+    assert.equal(denied.status,409)
+    assert.doesNotMatch(await denied.text(),/new evidence/)
+  }finally{await manage('revoke',{publication:published.publication})}
+})
