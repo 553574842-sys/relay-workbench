@@ -64,6 +64,27 @@ test('only a single in-flight action can spend a grant and revocation prevents e
   assert.equal(service.active(),false)
 })
 
+test('a reconnect checks the pairing without authenticating, renewing or spending its grant',async t=>{
+  const {service,post,code,expire}=await fixture(t,{label:'once',execute:async()=>assert.fail('unexpected action')})
+  assert.equal((await post('/session')).status,403)
+  const pair=await (await post('/pair',{'x-relay-pair':code})).json()
+  assert.equal(pair.remainingMs,900000)
+  assert.notEqual(pair.token,pair.session)
+  const deadline=service.info().expires
+  const check=await post('/session')
+  assert.equal(check.headers.get('cache-control'),'no-store')
+  assert.deepEqual(await check.json(),{session:pair.session})
+  assert.equal((await post('/session',{origin:'https://unrelated.invalid'})).status,403)
+  for(const path of ['/status','/execute','/leave']) {
+    assert.equal((await post(path,{authorization:'Bearer '+pair.session})).status,403)
+  }
+  assert.equal(service.info().expires,deadline)
+  assert.equal(service.info().spent,false)
+  assert.equal((await post('/status',{authorization:'Bearer '+pair.token})).status,200)
+  expire()
+  assert.equal((await post('/session')).status,403)
+})
+
 test('repeated invalid codes close the pairing window',async t=>{
   const {service,post}=await fixture(t)
   for(let i=0;i<5;i++)await post('/pair',{'x-relay-pair':'wrong'}).catch(()=>{})

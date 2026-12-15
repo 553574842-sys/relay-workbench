@@ -88,9 +88,13 @@ export function createCompanion({list,now=Date.now}) {
             return send(403)
           }
           s.token=randomBytes(32).toString('hex')
+          s.session=randomBytes(16).toString('hex')
           s.code=null
-          return send(200,{token:s.token})
+          return send(200,{token:s.token,session:s.session,remainingMs:s.expires-now()})
         }
+        // A reconnect first checks that the port still belongs to this pairing.
+        // The public session ID is never accepted as a credential.
+        if (req.url==='/session' && s.session) return send(200,{session:s.session})
         if (!matches(req.headers.authorization,s.token && 'Bearer '+s.token)) return send(403)
         if (req.url==='/leave') {
           s.expires=0

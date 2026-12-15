@@ -41,27 +41,51 @@ const el=id=>document.getElementById(id)
 const names={running:'运行中',waiting:'等你确认',paused:'已暂停',failed:'失败'}
 const types={run:'任务',relay:'接力',report:'报告'}
 const agents={codex:'Codex',claude:'Claude Code',dsh:'DSH',antigravity:'Antigravity',localtest:'本机测试',flow:'工作流',grokbot:'Grok Bot'}
-let token,timer,until,expiry,busy=false
+let token,session,timer,until,expiry,retryUntil=0,busy=false,submitted=false,networkVersion=0
 async function post(url,headers={Authorization:'Bearer '+token}){
   const r=await fetch(url,{method:'POST',headers,credentials:'omit',redirect:'error',signal:AbortSignal.timeout(15000)})
-  if(!r.ok)throw Error()
+  if(!r.ok)throw Object.assign(Error(),{terminal:r.status>=400&&r.status<500})
   return r.json()
 }
+function clearActivity(){
+  el('activity').hidden=true
+  el('execute').hidden=el('execute').disabled=true
+  for(const id of ['project','detail','permission','result','rows','execute'])el(id).replaceChildren()
+}
 function end(){
-  token=null
-  clearInterval(timer)
+  token=session=null
+  clearTimeout(timer)
   clearTimeout(expiry)
-  el('activity').hidden=el('leave').hidden=el('setup').hidden=true
-  el('rows').replaceChildren()
+  el('leave').hidden=el('setup').hidden=true
+  clearActivity()
   el('message').textContent='本次连接已结束或不可用，请回电脑重新授权。'
+}
+function armExpiry(){
+  clearTimeout(expiry)
+  expiry=setTimeout(end,Math.max(0,(retryUntil||until)-Date.now()))
+}
+function expired(){
+  return Date.now()>=until || (retryUntil && Date.now()>=retryUntil)
+}
+function disconnected(){
+  if(!token)return
+  if(expired())return end()
+  clearActivity()
+  if(!retryUntil){
+    retryUntil=Math.min(until,Date.now()+30000)
+    armExpiry()
+  }
+  el('message').textContent='暂时无法连接电脑，正在重新获取进度。'+(submitted?'不会重复启动任务。':'')
+  clearTimeout(timer)
+  timer=setTimeout(()=>refresh(),Math.min(3000,retryUntil-Date.now()))
 }
 function render(data){
   el('project').textContent='项目 #'+data.project
   el('detail').textContent='自动断开时间 '+new Date(data.expires).toLocaleTimeString()
   el('permission').textContent=data.permission?'电脑已授权一次操作':'仅查看任务状态'
-  el('execute').hidden=!data.permission||data.spent
+  el('execute').hidden=!data.permission||data.spent||submitted
   el('execute').textContent=data.permission||''
-  el('result').textContent=data.outcome||''
+  el('result').textContent=data.outcome||(submitted?'尚未收到启动结果，请回电脑核对。不会重复启动任务。':'')
   el('rows').replaceChildren(...data.tasks.map(t=>{
     const row=document.createElement('article'),left=document.createElement('div')
     left.textContent=types[t.kind]+' #'+t.id
@@ -76,33 +100,75 @@ function render(data){
 }
 async function refresh(url='/status'){
   if(!token||busy)return
+  if(expired())return end()
+  if(url==='/execute'){
+    if(retryUntil||submitted||el('execute').hidden)return
+    submitted=true
+  }
+  const version=networkVersion
   busy=true
+  clearTimeout(timer)
   el('execute').disabled=true
   try{
+    if(retryUntil){
+      const peer=await post('/session',{})
+      if(!token)return
+      if(peer.session!==session||expired())return end()
+      if(version!==networkVersion)return disconnected()
+    }
     const data=await post(url)
     if(!token)return
+    if(expired())return end()
+    if(version!==networkVersion)return disconnected()
+    retryUntil=0
+    armExpiry()
+    el('message').textContent=''
     render(data)
-    if(!until){until=data.expires;expiry=setTimeout(end,Math.max(0,until-Date.now()))}
-  }catch{end()}
-  finally{busy=false;el('execute').disabled=false}
+    el('activity').hidden=false
+    el('execute').disabled=false
+    timer=setTimeout(()=>refresh(),5000)
+  }catch(error){
+    if(!token)return
+    if(error.terminal)end()
+    else disconnected()
+  }finally{busy=false}
 }
+window.addEventListener('offline',()=>{networkVersion++;disconnected()})
+window.addEventListener('online',()=>refresh())
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()})
 document.querySelector('form').onsubmit=async event=>{
   event.preventDefault()
   const input=el('code'),value=input.value.replace(/\s/g,'').toUpperCase()
+  if(input.disabled||token)return
   if(!/^[A-F0-9]{12}$/.test(value)){el('message').textContent='请输入 12 位配对码。';return}
   input.disabled=true
+  const start=Date.now()
   try{
-    token=(await post('/pair',{'X-Relay-Pair':value})).token
+    const pair=await post('/pair',{'X-Relay-Pair':value})
+    if(!pair.token||!pair.session||!Number.isFinite(pair.remainingMs))return end()
+    until=start+Math.min(pair.remainingMs,900000)
+    if(expired())return end()
+    token=pair.token
+    session=pair.session
+    armExpiry()
     input.value=''
     el('setup').hidden=true
-    el('activity').hidden=el('leave').hidden=false
+    el('leave').hidden=false
     el('message').textContent=''
-    timer=setInterval(()=>refresh(),5000)
     await refresh()
   }catch{el('message').textContent='配对码错误、已使用或过期，请在电脑上核对。'}
   finally{input.disabled=false}
 }
 el('execute').onclick=()=>{if(confirm('确认'+el('execute').textContent+'？这次授权只能使用一次。'))refresh('/execute')}
-el('leave').onclick=async()=>{try{await post('/leave')}catch{}finally{end()}}
+el('leave').onclick=async()=>{
+  if(!token)return
+  const headers={Authorization:'Bearer '+token}
+  const reconnecting=retryUntil,peer=session
+  end()
+  try{
+    if(reconnecting&&(await post('/session',{})).session!==peer)return
+    await post('/leave',headers)
+  }catch{el('message').textContent='手机已断开，未收到电脑确认。请在电脑上撤销授权。'}
+}
 </script>
 </html>
