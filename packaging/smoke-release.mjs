@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os'
 import {spawn,execFileSync} from 'node:child_process'
 import {DatabaseSync} from 'node:sqlite'
 import {fileURLToPath} from 'node:url'
-import {createServer} from 'node:net'
+import {createConnection,createServer} from 'node:net'
 import {once} from 'node:events'
 import {setTimeout as delay} from 'node:timers/promises'
 import {hash,fileHash} from '../release-channel.mjs'
@@ -139,7 +139,16 @@ async function verifyFixture(){
   await boot(current)
   assert.equal(await verifyPending(project,id),token)
   await api('todo',{project,action:'add',title:'Only after backup'})
-  await stop()
+  // Hold a speculative browser connection across shutdown. It must not keep
+  // the previous server or database alive when the new build restarts.
+  const idle=createConnection({port:Number(port),host:'127.0.0.1'})
+  try {
+    await once(idle,'connect')
+    const closed=new Promise(resolve=>idle.once('close',()=>resolve(true)))
+    idle.on('error',()=>{})
+    await stop()
+    assert.ok(await Promise.race([closed,delay(2000,false,{ref:false})]),'Browser connection retained by old build')
+  } finally { idle.destroy() }
   for(const suffix of ['-wal','-shm'])assert.equal(existsSync(file+suffix),false,'Database still open')
   copyFileSync(backup,file)
   await boot(current)

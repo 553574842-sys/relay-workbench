@@ -2034,7 +2034,16 @@ async function devices(data) {
 
 const busy = () => installer.busy() || companion.active() || active.size || flows.running.size || planning.size || collecting || checkingAgents.size || agentScan || clients.size || inFlight.get()
 let upgrading = false
+// A browser may connect without sending a request. Such a socket can outlive
+// server.close() and route the next page load to the retired process.
+const preconnected = new Set()
+function closeForUpgrade() {
+  upgrading = true
+  server.close()
+  for (const socket of preconnected) socket.destroy()
+}
 export const server = createServer(async (req, res) => {
+  preconnected.delete(req.socket)
   if (req.headers.host !== `127.0.0.1:${appPort}` && req.headers.host !== `localhost:${appPort}`) return reply(res, { error: '本地访问限定' }, 403)
   const url = new URL(req.url, address)
   if(req.method==='POST'){
@@ -2166,9 +2175,9 @@ export const server = createServer(async (req, res) => {
     if (url.pathname === '/api/upgrade') {
       if (busy() || updater.working() || pendingWrites.size>1 || data.bundle !== bundle || data.identity !== dataIdentity || !/^[0-9a-f]{64}$/.test(bundle))
         throw Error('工作台正在使用或版本已变化，请稍后重试。')
-      upgrading = true
+      res.setHeader('Connection', 'close')
       reply(res, {})
-      server.close()
+      closeForUpgrade()
       return
     }
     if(url.pathname==='/api/notices')return reply(res,kit.inbox(data))
@@ -2468,6 +2477,11 @@ export const server = createServer(async (req, res) => {
   }
 })
 
+server.on('connection', socket => {
+  if (upgrading) return socket.destroy()
+  preconnected.add(socket)
+  socket.once('close', () => preconnected.delete(socket))
+})
 server.listen(appPort, '127.0.0.1', () => {
   transact(() => {
     db.prepare("UPDATE runs SET status = 'interrupted', error = '本地服务中断' WHERE status = 'running'").run()
@@ -2487,8 +2501,7 @@ server.listen(appPort, '127.0.0.1', () => {
   const timer = setInterval(() => {
     if(upgrading)return
     if(updater.enabled && updater.tick(!busy()&&!pendingWrites.size)){
-      upgrading=true
-      server.close()
+      closeForUpgrade()
       return
     }
     scheduledReports.tick()
