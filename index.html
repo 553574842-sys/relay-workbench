@@ -1528,6 +1528,26 @@
     const actions = element('div', null, 'actions')
     actions.append(guide, load)
     const packageResult = element('div', null, 'actions')
+    if (['dsh','antigravity'].includes(agent.agent)) {
+      const check = button('核对原生版本', async () => {
+        check.disabled = true
+        packageResult.textContent = '正在核对当前程序和官方版本…'
+        try {
+          const info = await api('agents/native-release', { agent: agent.agent })
+          const guidance = agent.agent === 'dsh'
+            ? '如需更新，请打开 DSH 桌面版，使用菜单中的「检查更新」。实际发布通道以原程序设置为准。'
+            : '如需更新，请先结束相关任务，再在 PowerShell 中执行下方命令。'
+          packageResult.replaceChildren(
+            element('strong', info.source + ' · 本机 ' + info.current + ' · 官方 ' + info.version),
+            element('small', info.current === info.version ? '版本一致。' : guidance))
+          if (info.current !== info.version && agent.agent === 'antigravity')
+            packageResult.append(element('code', "& '" + info.file.replaceAll("'", "''") + "' update", 'output'))
+          packageResult.append(element('small', '仅查询版本，未更改程序或连接。'))
+        } catch (error) { packageResult.textContent = error.message }
+        finally { check.disabled = false }
+      }, 'secondary')
+      actions.append(check)
+    }
     if (!['antigravity', 'grokbot'].includes(agent.agent)) {
       const fetchPackage = button('检查 npm 发布版', async () => {
         fetchPackage.disabled = true

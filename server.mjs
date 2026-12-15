@@ -30,7 +30,7 @@ import { createAgentResources } from './agent-resources.mjs'
 import { createWorkbenchSettings } from './workbench-settings.mjs'
 import { createScheduledReports } from './scheduled-reports.mjs'
 import { predictSuggestion } from './suggestions.mjs'
-import { discoverAgentLaunchers, inspectAgentVersions, installAgentPackage, latestAgentPackage, loadAgentLaunchers, repairCodexLauncher, spawnAgent } from './agent-launchers.mjs'
+import { checkNativeRelease, discoverAgentLaunchers, inspectAgentVersions, installAgentPackage, latestAgentPackage, loadAgentLaunchers, repairCodexLauncher, spawnAgent } from './agent-launchers.mjs'
 import { editedReport, runReport } from './handoff.mjs'
 import { createProjectHistory, currentSummaries } from './project-history.mjs'
 import { createProjectSearch } from './project-search.mjs'
@@ -2086,6 +2086,7 @@ export const server = createServer(async (req, res) => {
     if (url.pathname === '/api/quotas') return reply(res, await quotas())
     if (url.pathname === '/api/agents/scan') return reply(res, await configureAgents())
     if (url.pathname === '/api/agents/versions') return reply(res, await inspectAgentVersions(data.agent, managedRuntimes))
+    if (url.pathname === '/api/agents/native-release') return reply(res, await checkNativeRelease(data.agent))
     if (url.pathname === '/api/agents/package') return reply(res, await latestAgentPackage(data.agent))
     if (url.pathname === '/api/agents/install') {
       await installAgentPackage(data.agent, data.version, managedRuntimes)

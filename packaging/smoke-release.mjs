@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import {readFileSync,mkdtempSync,mkdirSync,rmSync} from 'node:fs'
+import {readFileSync,mkdtempSync,mkdirSync,rmSync,realpathSync} from 'node:fs'
 import {resolve,join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {spawn} from 'node:child_process'
@@ -20,7 +20,8 @@ await once(listener,'listening')
 const port=String(listener.address().port)
 await new Promise(r=>listener.close(r))
 const origin='http://127.0.0.1:'+port
-const data=mkdtempSync(join(tmpdir(),'relay-desktop-smoke-'))
+// The .NET launcher expands 8.3 names before hashing its data directory.
+const data=mkdtempSync(join(realpathSync.native(tmpdir()),'relay-desktop-smoke-'))
 const identity=hash(resolve(data).toUpperCase())
 const cwd=join(data,'sample')
 mkdirSync(cwd)

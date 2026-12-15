@@ -267,6 +267,50 @@ export async function inspectAgentVersions(agent, managedFolder) {
   return versions
 }
 
+// Query only a fixed public feed on demand. Never follow installer URLs or run an updater here.
+export async function nativeRelease(agent, request = fetch) {
+  if (agent !== 'dsh' && agent !== 'antigravity') throw Error('不支持此原生程序。')
+  const desktop = agent === 'dsh'
+  const url = desktop ? 'https://download.deepseek.com/dsh-desk/feeds/win-x64/stable.yml' :
+    'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/windows_amd64.json'
+  const response = await request(url, { redirect: 'error', signal: AbortSignal.timeout(10000) })
+    .catch(() => { throw Error('未能连接官方版本源，请稍后重试。') })
+  if (!response.ok) throw Error('官方版本源返回 ' + response.status + '。')
+  const chunks = []
+  let length = 0
+  for await (const chunk of response.body || []) {
+    if ((length += chunk.byteLength) > 65536) throw Error('官方版本信息过大。')
+    chunks.push(chunk)
+  }
+  const body = Buffer.concat(chunks).toString('utf8')
+  let version
+  if (desktop) {
+    const fields = [...body.matchAll(/^version:[ \t]*([^\r\n]+)$/gm)]
+    if (fields.length === 1) version = fields[0][1].trim()
+  } else {
+    try { version = JSON.parse(body).version } catch {}
+  }
+  if (typeof version !== 'string' || version.length > 80 || !versionsPattern.test(version))
+    throw Error('官方版本信息无效。')
+  return { version, source: desktop ? 'DSH 桌面版 · stable' : 'Antigravity CLI · Windows x64' }
+}
+
+export async function checkNativeRelease(agent) {
+  if (!windows || process.arch !== 'x64') throw Error('此检查仅适用于 Windows x64。')
+  if (agent !== 'dsh' && agent !== 'antigravity') throw Error('不支持此原生程序。')
+  const launcher = agentLauncher(agent)
+  if (!launcherAvailable(agent, launcher)) throw Error('请先检测已安装的程序。')
+  if (agent === 'dsh' && launcher.kind !== 'dsh-desktop') throw Error('当前使用 DSH 命令行版，请检查 npm 发布版。')
+  if (agent === 'antigravity' && (launcher.kind !== 'binary' || basename(launcher.file).toLowerCase() !== 'agy.exe'))
+    throw Error('当前启动程序不是 agy.exe，请从官方入口核对。')
+  const current = await versionOf(agent, launcher)
+  if (!current) throw Error('无法读取当前版本。')
+  const release = await nativeRelease(agent)
+  const selected = agentLauncher(agent)
+  if (selected.file !== launcher.file || selected.kind !== launcher.kind) throw Error('启动程序已变化，请重新检查。')
+  return { ...release, current, file: launcher.file }
+}
+
 export async function latestAgentPackage(agent) {
   const name = Object.hasOwn(npmPackages, agent) && npmPackages[agent]
   if (!name) throw Error('这个 Agent 使用官方安装程序。')
