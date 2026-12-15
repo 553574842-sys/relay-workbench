@@ -39,7 +39,7 @@ import { createExactRecall, hasRecordReference } from './project-recall.mjs'
 import { createQuotaMonitor } from './quota-monitor.mjs'
 import { externalTaskDiscovery } from './external-tasks.mjs'
 import { createPersonalPreferences } from './personal-preferences.mjs'
-import { createProjectBrief, localFollowup } from './project-brief.mjs'
+import { createProjectBrief, createTodoChecks, localFollowup } from './project-brief.mjs'
 import { memoryInsights } from './memory-insights.mjs'
 import { verifyCitations } from './memory-citations.mjs'
 import { createProjectMemory } from './project-memory.mjs'
@@ -129,6 +129,7 @@ const workflows = createWorkflows(db, prepareSteps)
 const reviewTools=createReviewTools(db,{workflows,storage:gitWorkspaces,checkIdle,updated})
 const browserProof=createBrowserEvidence(db)
 const briefs = createProjectBrief(db)
+const todoChecks = createTodoChecks(db)
 const grokConfig=grokConfiguration(process.env)
 const grok=grokRelay(grokConfig)
 // Keep the two independent credentials out of child agents and terminals.
@@ -695,8 +696,10 @@ async function nextSuggestion(project, data) {
     return todo ? { kind: 'resume', todo: todo.id, text: `继续修复待办 #${todo.id}` } : null
   }
 
-  const local = localFollowup(scope.run,scope.todos)
-  if (local) return local
+  const remaining = todoChecks.remaining(project.id)
+  const local = localFollowup(scope.run,remaining?.todos ?? scope.todos,remaining?.sources)
+  // End a finished checklist locally without issuing an unsolicited model request.
+  if (local || remaining) return local
   // Suggestion generation ignores user configuration to keep tool access disabled.
   // If that would change the active model or provider, suppress the background request.
   if (scope.connection.problem || !scope.connection.suggestionsCompatible || health.block('codex',scope.connection.revision)) return null
@@ -1329,6 +1332,7 @@ function startStep(project, item, history, sequence, constraints, snapshot, conn
     db.prepare('INSERT INTO run_connections (run, route, revision) VALUES (?, ?, ?)')
       .run(id, JSON.stringify(connections.publicRoute(connection)), connection.revision)
     if(contextUsage) contextBudgets.record(id,contextUsage)
+    if (!sequence && !history.length && !tracking.history) todoChecks.record(id,item.task)
     if (tracking.flow) flows.link(relay,tracking.flow,id)
     else if (parallel) workflows.addParallel(relay.id, id, parallel.stage, relay.cursor.attempt)
     else if (relay) {

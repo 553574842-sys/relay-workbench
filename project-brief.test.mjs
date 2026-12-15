@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {DatabaseSync} from 'node:sqlite'
-import {createProjectBrief,localFollowup} from './project-brief.mjs'
+import {createProjectBrief,createTodoChecks,localFollowup} from './project-brief.mjs'
 import {extractDecisions} from './conversation-learning.mjs'
 
 test('verbatim grounded decision keeps conditions with rationale, rejects fabricated clauses',()=>{
@@ -27,6 +27,55 @@ test('a pinned todo beats 100 recent distractors, no leaked titles or permission
     assert.doesNotMatch(result.text,/private|确认应用/)
   }
 })
+test('successive checks advance through the original open work without repeating or closing it',t=>{
+  const db=new DatabaseSync(':memory:')
+  t.after(()=>db.close())
+  db.exec(`CREATE TABLE runs(id INTEGER PRIMARY KEY,project,status);
+    CREATE TABLE todos(id INTEGER PRIMARY KEY,project,state,pinned,source);
+    CREATE TABLE memory_todo_revisions(todo INTEGER PRIMARY KEY,revision);
+    INSERT INTO runs VALUES(1,1,'done'),(2,1,'done'),(3,2,'done');
+    INSERT INTO todos VALUES(1,1,'open',0,1),(2,1,'open',0,2),(3,1,'open',0,2),
+      (4,2,'open',1,3),(5,1,'done',1,2),(6,1,'deleted',1,2),(7,1,'open',0,NULL);`)
+  const checks=createTodoChecks(db)
+  const add=db.prepare("INSERT INTO runs VALUES(?,1,'done')")
+  const task=id=>'核对待办 #'+id+' 的来源和当前进度，列出尚未完成的步骤。'
+  let run=3
+  const check=(id,suffix='')=>{
+    add.run(++run)
+    checks.record(run,task(id)+suffix)
+  }
+  const next=()=>{
+    const {todos,sources}=createTodoChecks(db).remaining(1)
+    return localFollowup({id:run,status:'done',agent:'dsh'},todos,sources)?.text
+  }
+  assert.equal(checks.remaining(1),null)
+  for(let i=8;i<=25;i++)db.prepare("INSERT INTO todos VALUES(?,1,'open',1,NULL)").run(i)
+  check(25)
+  for(let i=24;i>=8;i--){
+    assert.equal(next(),'@DSH '+task(i))
+    check(i)
+  }
+  db.exec("INSERT INTO runs VALUES(100,2,'done')")
+  assert.equal(checks.remaining(2),null)
+  assert.equal(next(),'@DSH '+task(3))
+  check(3)
+  assert.equal(next(),'@DSH '+task(2))
+  check(2)
+  assert.equal(next(),undefined)
+  assert.equal(db.prepare("SELECT count(*) n FROM todos WHERE project=1 AND state='open'").get().n,22)
+  db.exec("INSERT INTO memory_todo_revisions VALUES(25,2)")
+  assert.equal(next(),'@DSH '+task(25))
+  check(25)
+  assert.equal(next(),undefined)
+  check(2,' 保留额外说明')
+  assert.equal(checks.remaining(1),null)
+  check(4)
+  assert.equal(checks.remaining(1),null)
+  check(25)
+  db.prepare("UPDATE runs SET status='failed' WHERE id=?").run(run)
+  assert.equal(checks.remaining(1),null)
+})
+
 test('suggestion feedback is scoped, deduplicated and tied to a subsequent run in the same project',t=>{
   const db=new DatabaseSync(':memory:')
   t.after(()=>db.close())

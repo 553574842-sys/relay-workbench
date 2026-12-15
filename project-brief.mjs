@@ -99,11 +99,53 @@ export function createProjectBrief(db) {
   return {read,issue,event,submitted}
 }
 
-// Use only a pinned commitment or unfinished work explicitly tied to this run.
+const reviewTask=id=>'核对待办 #'+id+' 的来源和当前进度，列出尚未完成的步骤。'
+
+// A check can succeed without completing the underlying todo. Only skip the
+// same version during a continuous series of checks in this project.
+export function createTodoChecks(db) {
+  db.exec(`CREATE TABLE IF NOT EXISTS suggestion_todo_checks(
+    run INTEGER PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+    todo INTEGER NOT NULL REFERENCES todos(id) ON DELETE CASCADE, revision INTEGER NOT NULL
+  )`)
+  const mark=db.prepare(`INSERT INTO suggestion_todo_checks(run,todo,revision)
+    SELECT r.id,t.id,coalesce(v.revision,0) FROM runs r
+    JOIN todos t ON t.project=r.project LEFT JOIN memory_todo_revisions v ON v.todo=t.id
+    WHERE r.id=? AND t.id=? AND t.state='open'`)
+  const recent=db.prepare(`SELECT r.id,r.status,c.todo,c.revision=coalesce(v.revision,0) AS unchanged
+    FROM runs r LEFT JOIN suggestion_todo_checks c ON c.run=r.id
+    LEFT JOIN memory_todo_revisions v ON v.todo=c.todo
+    WHERE r.project=? ORDER BY r.id DESC`)
+  const candidates=db.prepare(`SELECT id,pinned,source FROM todos WHERE project=? AND state='open'
+    AND (pinned=1 OR source IN (SELECT value FROM json_each(?)))
+    ORDER BY pinned DESC,CASE WHEN NOT pinned THEN source END DESC,id DESC`)
+  function record(run,task) {
+    const todo=Number(/^核对待办 #(\d+)/.exec(task)?.[1])
+    if(Number.isSafeInteger(todo) && task===reviewTask(todo))mark.run(run,todo)
+  }
+  function remaining(project) {
+    const checked=new Set(), sources=new Set()
+    let checking=false
+    for(const row of recent.iterate(project)){
+      if(row.status!=='done')break
+      sources.add(row.id)
+      if(row.todo==null)break
+      checking=true
+      if(row.unchanged)checked.add(row.todo)
+    }
+    if(!checking)return null
+    // Keep other commitments from the original run, even after 12 checks.
+    const todos=candidates.all(project,JSON.stringify([...sources])).filter(item=>!checked.has(item.id))
+    return {todos,sources}
+  }
+  return {record,remaining}
+}
+
+// Use only a pinned commitment or work tied to this run or its checklist.
 // A local suggestion must never change agents or act as consent to apply a patch.
-export function localFollowup(run,todos) {
-  const target=todos.find(todo=>todo.pinned) || todos.find(todo=>todo.source===run.id)
+export function localFollowup(run,todos,sources) {
+  const target=todos.find(todo=>todo.pinned) || todos.find(todo=>todo.source===run.id || sources?.has(todo.source))
   const name={codex:'Codex',claude:'Claude',dsh:'DSH',antigravity:'Antigravity'}[run.agent]
   if(!target || !name || run.status!=='done')return null
-  return {kind:'draft',local:true,text:'@'+name+' 核对待办 #'+target.id+' 的来源和当前进度，列出尚未完成的步骤。'}
+  return {kind:'draft',local:true,text:'@'+name+' '+reviewTask(target.id)}
 }
