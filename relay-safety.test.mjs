@@ -111,10 +111,10 @@ const run=async(id=serial[0].id)=>{
   return wait()
 }
 const preview=id=>todos('preview-resume',{id})
-const resume=async id=>{
+const resume=async (id,suggestion)=>{
   const p=await preview(id)
   assert.notEqual(p.target,repo)
-  await todos('resume',{id,mode:'write',source:p.source,token:p.token})
+  await todos('resume',{id,mode:'write',source:p.source,token:p.token,suggestion})
   return wait()
 }
 const decision=async(id,accept)=>{
@@ -194,14 +194,28 @@ for(const limit of [0,2])test('isolated resume preserves workspace, staged chang
   renameSync(p.target,p.target+'-moved')
   try { await assert.rejects(preview(todo.id),/独立工作区缺失/) }
   finally { renameSync(p.target+'-moved',p.target) }
+  const stats=async()=>(await api('project-brief?project='+project)).suggestions
+  const before=await stats()
+  const {suggestion}=await api('suggestion',{project,run:todo.source})
+  assert.equal(suggestion?.kind,'resume')
+  assert.equal(suggestion.todo,todo.id)
+  const proof={token:suggestion.token,run:todo.source}
+  for(const action of ['shown','adopted'])
+    assert.ok((await api('suggestion/event',{project,...proof,action})).recorded)
   mode='resume'
-  const resumed=await resume(todo.id)
+  const resumed=await resume(todo.id,proof)
   assert.equal(resumed.relays.at(-1).status,'waiting')
+  const waiting=await stats()
+  assert.equal(waiting.sent,before.sent+1)
+  assert.equal(waiting.finished,before.finished)
   assert.equal(resumed.todos.find(t=>t.id===todo.id).state,'open')
   assert.ok(calls.slice(-3).every(c=>c.cwd===p.target))
   await assert.rejects(preview(todo.id),/先处理/)
   unchanged()
   await decision(resumed.relays.at(-1).id,false)
+  const afterReview=await stats()
+  assert.equal(afterReview.finished,before.finished)
+  assert.equal(afterReview.periods.recent.rejected,waiting.periods.recent.rejected+1)
   unchanged()
 })
 

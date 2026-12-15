@@ -1808,6 +1808,16 @@ function decideRelay(project, data) {
   memoryJobs.relay(project.id, relay.id)
 }
 
+// Recording a suggestion must never turn an already launched task into
+// a failed request that the caller might resubmit.
+function trackSubmission(project, data, result, todo) {
+  if(data.suggestion && result?.id){
+    try { briefs.submitted(project.id,data,result.id,todo) }
+    catch { console.warn('Unable to record suggestion submission') }
+  }
+  return result
+}
+
 async function start(project, data) {
   const steps = prepareSteps({ ...data, mode: data.mode ?? (data.handoff == null ? workbenchSettings.read().defaultMode : 'review') })
   checkIdle(project)
@@ -2327,7 +2337,7 @@ export const server = createServer(async (req, res) => {
       permitPage(data,source,steps)
       return reply(res, handoffPreview(project, source, first))
     }
-    if (url.pathname === '/api/run') return reply(res, await start(project, data))
+    if (url.pathname === '/api/run') return reply(res, trackSubmission(project,data,await start(project, data)))
     if (url.pathname === '/api/grokbot') {
       const live = active.get(Number(data.id))
       const draft = live?.grokBot
@@ -2376,7 +2386,7 @@ export const server = createServer(async (req, res) => {
         if (data.action === 'resume') await prepareRecall(project, relayTodo(project, data.id).steps.slice(1))
         const todo = relayTodo(project, data.id)
         if (data.action === 'failure') return reply(res, todo.run)
-        if (data.action === 'resume') return reply(res, resumeTodo(project, todo, data))
+        if (data.action === 'resume') return reply(res, trackSubmission(project,data,resumeTodo(project, todo, data),todo))
         if (todo.state !== 'open') throw new Error('请先重新打开这条待办。')
         const { target, token, isolated, parallel, human, reworkLimit } = recoveryPlan(project, todo)
         return reply(res, {
