@@ -3,7 +3,7 @@ import {executeProgram,freezeProgram,FlowPause,display,checkedValue} from './flo
 import {createDataNodes,sendsData} from './flow-data.mjs'
 import {documentCheck} from './scheduled-reports.mjs'
 import {describeTest} from './suite-node.mjs'
-import {redactConnectionText} from './agent-connections.mjs'
+import {redactConnectionText,routeIssue} from './agent-connections.mjs'
 
 function receipt(run) {
   const {report,testFailure}=run
@@ -77,7 +77,8 @@ export function createFlowRunner({db,workflows,transact,updated,executionProject
   }
   function connection(relay,cwd,agent) {
     const selected=connections.resolve(agent,cwd)
-    if(relay.setup.routes[agent]?.revision!==selected.revision) throw Error(agent+' 的原路由、模型或启动配置已变化，已停止。')
+    const issue=routeIssue(agent,agent,relay.setup.routes[agent],selected)
+    if(issue) throw Error(issue.message)
     return selected
   }
   function inspect(project,template,input) {

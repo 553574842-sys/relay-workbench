@@ -204,6 +204,13 @@ export function connectionTimeline(db,agent,revision,check) {
   return { status:latest.status === 'done' ? 'recent' : 'issue', latest, verification }
 }
 
+// Short-lived approvals and session keys must include profile overrides.
+// Keep the old aggregate revision intact for already saved relay checkpoints.
+export function connectionVersion(connection) {
+  const markers = connection.parts?.dshMarkers
+  return markers ? digest([connection.revision, markers]) : connection.revision
+}
+
 // A new checkpoint requires all its DSH markers as well as the full revision.
 // Legacy checkpoints retain their original strict revision comparison.
 export function sameRelayRoute(saved, current) {
@@ -322,11 +329,12 @@ export function createAgentConnections(db, dataDir, {grokConfig}={}) {
   function resolve(agent,cwd,base=resolveBase(agent,cwd)) {
     if(!['codex','claude','dsh','antigravity'].includes(agent)) return base
     const pin=pinRow.get(agent,base.id)
-    const preference={value:pin?.model||'',version:digest([agent,base.id,base.revision,pin])}
+    const version=connectionVersion(base)
+    const preference={value:pin?.model||'',version:digest([agent,base.id,version,pin])}
     if(!pin)return {...base,preference}
     const connection={...base,preference,pinnedModel:pin.model,model:pin.model,
       revision:digest([base.revision,pin.base,pin.model]),suggestionsCompatible:false}
-    if(base.revision!==pin.base){
+    if(version!==pin.base){
       connection.problem=new ConnectionError('model','指定模型时使用的连接或本机配置已变化。请核对原设置，或在高级设置中重新指定模型。')
     }
     if(agent==='claude' && base.claudeDir){
@@ -346,7 +354,7 @@ export function createAgentConnections(db, dataDir, {grokConfig}={}) {
     }
     if(!validModel(model)||!/^[a-z0-9]/i.test(model)||/^(?:auto$|default$|sk-|ghp_|github_pat_|eyJ|https?:)/i.test(model)) throw Error('请输入明确的模型 ID，或留空使用原配置。')
     if(base.problem) throw base.problem
-    db.prepare('INSERT OR REPLACE INTO agent_model_pins VALUES(?,?,?,?)').run(agent,base.id,base.revision,model)
+    db.prepare('INSERT OR REPLACE INTO agent_model_pins VALUES(?,?,?,?)').run(agent,base.id,connectionVersion(base),model)
   }
 
   function resolveBase(agent, cwd) {

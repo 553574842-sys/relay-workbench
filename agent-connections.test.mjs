@@ -136,6 +136,48 @@ test('DSH checkpoint checks include both overrides and disclose only the names o
   assert.doesNotMatch(issue.message, /桌面补充配置|本机登录凭据/)
 })
 
+test('DSH model approvals and saved pins are bound to both profile overrides, including a later deletion', t=>{
+  const home=mkdtempSync(join(tmpdir(),'dsh-pin-'))
+  const db=new DatabaseSync(':memory:')
+  const prior={DSH_HOME:process.env.DSH_HOME,WORKBENCH_DSH:process.env.WORKBENCH_DSH}
+  t.after(()=>{
+    for (const [key,value] of Object.entries(prior)) {
+      if(value===undefined) delete process.env[key]
+      else process.env[key]=value
+    }
+    db.close()
+    rmSync(home,{recursive:true,force:true})
+  })
+  process.env.DSH_HOME=home
+  process.env.WORKBENCH_DSH=process.execPath
+  const routes=createAgentConnections(db,home)
+  const resolve=()=>routes.resolve('dsh',home)
+  const pin=(version,model='sample')=>routes.setModel({agent:'dsh',version,model,confirm:true},home)
+  for(const profile of ['acp','desktop']){
+    const folder=join(home,'profiles',profile)
+    mkdirSync(folder,{recursive:true})
+    const file=join(folder,'cordis.patch.yml')
+    const before=resolve()
+    writeFileSync(file,'model: original')
+    const original=resolve()
+    assert.equal(before.revision,original.revision)
+    assert.throws(()=>pin(before.preference.version),/已变化/)
+    pin(original.preference.version)
+    const selected=resolve()
+    assert.equal(selected.problem,undefined)
+    assert.equal(selected.pinnedModel,'sample')
+    writeFileSync(file,'model: replacement')
+    assert.equal(resolve().problem?.code,'model')
+    assert.throws(()=>pin(selected.preference.version,''),/已变化/)
+    rmSync(file)
+    assert.equal(resolve().problem?.code,'model')
+    writeFileSync(file,'model: original')
+    assert.equal(resolve().problem,undefined)
+    pin(selected.preference.version,'')
+    assert.equal(resolve().pinnedModel,undefined)
+  }
+})
+
 const date = new Date('2026-11-26T00:00:00Z')
 const route = { label: '阿里云百炼 Token Plan' }
 

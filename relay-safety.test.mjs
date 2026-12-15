@@ -704,6 +704,68 @@ test('Grok routine checks the original project inputs at approval and at handoff
   assert.equal(sent.length,2)
 })
 
+test('a DSH profile change invalidates the canvas approval, mobile preview and handoff before dispatch',async()=>{
+  mode='revision'
+  const cwd=join(root,'dsh-route-gate')
+  mkdirSync(cwd)
+  const cmd=(...args)=>execFileSync('git',['-C',cwd,...args],{windowsHide:true,stdio:'pipe'})
+  cmd('init','--quiet')
+  cmd('-c','user.name=QA','-c','user.email=qa@example.invalid','commit','--allow-empty','-m','initial')
+  const {id:project}=await api('projects',{cwd})
+  const workflow=(action,data)=>api('workflows',{action,project,...data})
+  const steps=[{agent:'flow',op:'approval',prompt:'确认审核人'},{agent:'dsh',task:'复核变动'}]
+  const canvas={entry:'s0',start:{x:20,y:40},end:{x:980,y:40},inputs:{name:'QA'},
+    nodes:steps.map((n,i)=>({...n,id:'s'+i,pass:i===0?'s1':'end',fail:null,mode:'review',x:240+320*i,y:50}))}
+  const [gate]=await workflow('save',{name:'DSH 审批',human:false,isolated:false,canvas})
+  const plan=await workflow('save',{name:'mobile',human:true,isolated:true,mode:'write',message:'@Codex 改代码 → @DSH 审查'})
+  const template=plan.find(item=>item.name==='mobile').id
+  const mobile=()=>api('companion',{action:'preview',project,template})
+  const preview=await mobile()
+  const send=async(data)=>{
+    const {id}=await api('run',{project,mode:'review',...data})
+    for(let i=0;i<160;i++){
+      const row=(await api('state?project='+project)).runs.find(r=>r.id===id)
+      if(row?.status==='done')return row
+      await delay(30)
+    }
+    throw Error('Agent timeout')
+  }
+  const source=await send({message:'@DSH 核对资料'})
+  const task={project,message:'@DSH 接着核对',mode:'review',handoff:source.id}
+  const handoff=await api('preview',task)
+  const {batch}=await workflow('run',{id:gate.id})
+  const detail=async()=>{
+    for(let i=0;i<100;i++){
+      const row=await api('relay/rounds?project='+project+'&id='+batch)
+      if(row.status!=='running')return row
+      await delay(40)
+    }
+    throw Error('Flow timeout')
+  }
+  const paused=await detail()
+  assert.equal(paused.status,'paused')
+  const approve=()=>api('flow/decision',{project,id:batch,token:paused.resume.token,accept:true})
+  const count=calls.length
+  writeFileSync(dshPatch,'model: test-replacement')
+  try {
+    assert.notEqual((await mobile()).version,preview.version)
+    await assert.rejects(api('companion',{action:'open',project,template,version:preview.version,confirm:true,address:'127.0.0.1'}),/重新预览/)
+    assert.equal((await api('companion',{action:'info',project})).enabled,false)
+    await assert.rejects(approve(),/桌面补充配置/)
+    const waiting=await detail()
+    assert.equal(waiting.status,'paused')
+    assert.equal(waiting.resume.token,paused.resume.token)
+    await assert.rejects(api('run',{...task,previewToken:handoff.token}),/核对最新预览/)
+    assert.equal(calls.length,count)
+    assert.doesNotMatch((await send({message:'@DSH 核对资料'})).output,/复用会话/)
+  }finally{writeFileSync(dshPatch,'model: test-original')}
+  assert.equal((await mobile()).version,preview.version)
+  await approve()
+  assert.equal((await detail()).status,'done')
+  assert.equal(calls.length,count+2)
+  assert.equal(calls.at(-1).agent,'dsh')
+})
+
 test('knowledge changes stop pending delivery and prevent export of superseded reports',async()=>{
   const doc=(action,fields)=>api('scheduled-reports',{project,action,...fields})
   const query='weekly-sample'

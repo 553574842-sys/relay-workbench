@@ -52,7 +52,7 @@ import { createSessionHistory } from './session-history.mjs'
 import { createSessionLinks } from './session-links.mjs'
 import { createConversationLearning, conversationCollector } from './conversation-learning.mjs'
 import { diffPage, resolveNotes, revisionSteps } from './review-notes.mjs'
-import { routeIssue, sameRelayRoute, ConnectionError, connectionFailure, connectionFailureText, createAgentConnections, redactConnectionText } from './agent-connections.mjs'
+import { routeIssue, sameRelayRoute, connectionVersion, ConnectionError, connectionFailure, connectionFailureText, createAgentConnections, redactConnectionText } from './agent-connections.mjs'
 import { applyGitReview, captureGitReview, checkGitReview, createGitReviewerWorkspace, createGitWorkspace, gitReviewAlreadyApplied,
   reviewedFile, validateRelayWorkspace, validateOriginalWorkspace, workspaceMatchesTree } from './git-workspace.mjs'
 
@@ -464,7 +464,7 @@ async function historyAction(data,cancelled) {
   const copy = same && item.restore==='messages'
   const rows = copy ? restore ?? page.messages.map(({role,text})=>({role,text})) : page.excerpt
   const excerpt = same && !copy ? undefined : existing ? projectMemory.scrub(existing.id, rows) : rows
-  const token = createHash('sha256').update(JSON.stringify([item.id, item.version, target, connection.revision, excerpt])).digest('hex')
+  const token = createHash('sha256').update(JSON.stringify([item.id, item.version, target, connectionVersion(connection), excerpt])).digest('hex')
   if (data.action === 'preview') return { token, route: connections.publicRoute(connection), excerpt, ...(copy&&{restore:'messages'}) }
   if (token !== data.token) throw Error('会话或连接已更新，请重新预览后发送。')
   const history = { origin: { id: item.id, agent: item.agent, shortId: item.shortId } }
@@ -482,7 +482,7 @@ async function historyAction(data,cancelled) {
   const project = openProject(item.cwd)
   checkIdle(project)
   await prepareRecall(project, [step])
-  if (connection.revision !== connections.resolve(target, project.cwd).revision) throw Error('连接已更新，请重新预览。')
+  if (!sameRelayRoute(connection, connections.resolve(target, project.cwd))) throw Error('连接已更新，请重新预览。')
   if (item.restore==='messages') {
     await sessionHistory.read({id:item.id,version:item.version})
     if(JSON.stringify(projectMemory.scrub(project.id,rows))!==JSON.stringify(excerpt)) throw Error('记忆已变化，请重新预览。')
@@ -827,9 +827,10 @@ function handoffPreview(project, source, step) {
   const withVerification = verifiesWriteTests(step)
   const history = source ? [source] : []
   const rows = buildContext(project,history,undefined,undefined,step.task,withVerification)
-  const {context,contextUsage} = prepareContext(project,rows,projectConstraints(project.id),step,connections.resolve(step.agent,project.cwd),history)
+  const connection = connections.resolve(step.agent,project.cwd)
+  const {context,contextUsage} = prepareContext(project,rows,projectConstraints(project.id),step,connection,history)
   if (source?.allowRead) contextUsage.allowRead=source.id
-  const token = source ? createHash('sha256').update(JSON.stringify([context,contextUsage,step])).digest('hex') : null
+  const token = source ? createHash('sha256').update(JSON.stringify([context,contextUsage,step,connectionVersion(connection)])).digest('hex') : null
   const report = source && (projectMemory.staleRun(project.id)(source.id) || !exactRecall(project.id,'运行 #'+source.id)?.hits.length ? runReport(archivedSource).report
     : projectMemory.scrub(project.id, source.report || runReport(source.output).report))
   return { context, token, report, contextUsage }
@@ -1055,7 +1056,7 @@ async function execute(run, project, live, sequence, verifyTests, constraints, h
     const scopedDshTests = run.agent === 'dsh' && run.mode === 'write' && verifyTests ? 'workbench-tests' : ''
     const branch = live.history && 'history-' + (live.history.branch || run.id)
     const personalRevision = personal.read().revision
-    const sessionKey = [run.agent, run.mode, connection.revision, memoryRevision, personalRevision && 'preferences-' + personalRevision, scopedDshTests, workspace?.id, branch,
+    const sessionKey = [run.agent, run.mode, connectionVersion(connection), memoryRevision, personalRevision && 'preferences-' + personalRevision, scopedDshTests, workspace?.id, branch,
       live.flow && 'flow-'+relay.id+live.flow.key].filter(Boolean).join(':')
     const session = relay?.cursor.blocked || live.history && !live.history.branch ? undefined
       : db.prepare('SELECT session FROM sessions WHERE project = ? AND agent = ?').get(project.id, sessionKey)?.session
@@ -1096,7 +1097,7 @@ async function execute(run, project, live, sequence, verifyTests, constraints, h
         if(result.edits?.size || result.testEvidence) throw Error('已有操作记录，不能追加补读。')
         const ref = '运行 #'+allowed
         if(memoryRevision!==projectMemory.revision(project.id) || personalRevision!==personal.read().revision ||
-          constraints.version!==projectConstraints(project.id).version || connection.revision!==connections.resolve(run.agent,project.cwd).revision ||
+          constraints.version!==projectConstraints(project.id).version || !sameRelayRoute(connection,connections.resolve(run.agent,project.cwd)) ||
           projectMemory.staleRun(project.id)(allowed) || !exactRecall(project.id,ref)?.hits.some(h=>h.kind==='run' && h.id===allowed))
           throw Error('补读来源或连接已变化，请核对后重新交接。')
         const source=handoffSource(project,allowed)
@@ -1632,7 +1633,7 @@ function launch(project, steps, source, resumed = null, template = null, history
   const execution = executionProject(project, workspace)
   const routes = resumed ? template.routes : Object.fromEntries([...new Set(steps.map(step => step.agent))].map(agent => {
     const connection = connections.resolve(agent, execution.cwd)
-    if (template?.versions && template.versions[agent]!==connection.revision) throw Error('独立工作区的连接与已确认配置不同，已停止派活。')
+    if (template?.versions && template.versions[agent]!==connectionVersion(connection)) throw Error('独立工作区的连接与已确认配置不同，已停止派活。')
     return [agent, { revision: connection.revision, parts: connection.parts, route: connections.publicRoute(connection) }]
   }))
   const setup = { constraints, snapshot, routes, workspace, canvas: template?.canvas, reworkLimit: resumed ? template.reworkLimit : workbenchSettings.read().reworkLimit,
@@ -1656,7 +1657,7 @@ function delegationScope(project,request) {
   for(const agent of new Set([request.planner,...request.team])) {
     const connection=connections.resolve(agent,project.cwd)
     choices[agent]=connections.publicRoute(connection)
-    versions[agent]=connection.revision
+    versions[agent]=connectionVersion(connection)
   }
   const snapshot=request.write ? workspaceChanges(project) : null
   if(request.write && !snapshot.available) throw Error('允许修改时需要有提交记录的 Git 项目。')
@@ -1671,7 +1672,7 @@ async function generateDelegation(project,data,res) {
   const cwd=join(dataDir,'plan-agent')
   mkdirSync(cwd,{recursive:true})
   const connection=connections.resolve(request.planner,cwd)
-  if(connection.revision!==before.versions[request.planner]) throw Error('项目使用独立的 Agent 配置，无法沿用原路由生成分工。')
+  if(connectionVersion(connection)!==before.versions[request.planner]) throw Error('项目使用独立的 Agent 配置，无法沿用原路由生成分工。')
   const controller=new AbortController()
   const timer=setTimeout(()=>controller.abort(),120000)
   const cancel=()=>controller.abort()
