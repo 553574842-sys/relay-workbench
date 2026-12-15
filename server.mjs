@@ -609,7 +609,8 @@ function state(project) {
     WHERE r.project = ? ORDER BY r.id DESC LIMIT 50
   `).all(project.id).reverse().map(withRuntime)
   const todos = db.prepare(`
-    SELECT todos.*, relay_todos.todo IS NOT NULL AS relay_failure, ss.history_id, ss.label AS history_label, COALESCE(sp.quote, cs.quote) AS history_quote FROM todos
+    SELECT todos.*, coalesce(tv.revision,0) AS revision, relay_todos.todo IS NOT NULL AS relay_failure, ss.history_id, ss.label AS history_label, COALESCE(sp.quote, cs.quote) AS history_quote FROM todos
+    LEFT JOIN memory_todo_revisions tv ON tv.todo = todos.id
     LEFT JOIN codex_todo_sources cs ON cs.todo = todos.id
     LEFT JOIN relay_todos ON relay_todos.todo = todos.id
     LEFT JOIN session_todo_sources ss ON ss.todo = todos.id
@@ -649,8 +650,9 @@ function historyVersion(projectId, snapshot) {
   return revision ? createHash('sha256').update(JSON.stringify([snapshot.version, revision])).digest('hex') : snapshot.version
 }
 
-const contextTodos = db.prepare(`SELECT t.id,t.title,t.source,t.pinned,count(*) OVER() AS total
+const contextTodos = db.prepare(`SELECT t.id,t.title,t.source,t.pinned,coalesce(v.revision,0) AS revision,count(*) OVER() AS total
   FROM todos t LEFT JOIN relay_todos f ON f.todo=t.id
+  LEFT JOIN memory_todo_revisions v ON v.todo=t.id
   WHERE t.project=? AND t.state='open'
   ORDER BY (t.id=?) DESC, coalesce(t.source=?,0) DESC, (f.todo IS NOT NULL OR t.title LIKE '阻塞%' OR t.title LIKE '【阻塞】%') DESC, t.pinned DESC, t.id DESC LIMIT ?`)
 
@@ -660,13 +662,14 @@ function suggestionScope(project) {
   if (!run || !['done', 'failed'].includes(run.status)) return null
   if (db.prepare("SELECT 1 FROM relay_members m JOIN relay_batches b ON b.id=m.batch WHERE m.run=? AND b.project=? AND b.status IN ('waiting','paused','running')").get(run.id,project.id)) return null
   const pinned = db.prepare("SELECT id FROM todos WHERE project=? AND state='open' AND pinned=1 ORDER BY id DESC LIMIT 1").get(project.id)
-  const todos = contextTodos.all(project.id, pinned?.id ?? -1, run.id, 12).map(({ id, title, source, pinned }) => ({ id, title, source, pinned }))
+  const selected = contextTodos.all(project.id, pinned?.id ?? -1, run.id, 12)
+  const todos = selected.map(({ id, title, source, pinned }) => ({ id, title, source, pinned }))
   const constraints = projectConstraints(project.id)
   const history = memory.snapshot(project.id)
   const connection = connections.resolve('codex', project.cwd)
   const version = historyVersion(project.id, history)
   return { run, todos, constraints, history, version, connection,
-    key: JSON.stringify([run, todos, constraints.version, version, connection.revision]) }
+    key: JSON.stringify([run, todos, selected.map(item=>item.revision), constraints.version, version, connection.revision]) }
 }
 
 function discardSuggestion(projectId) {

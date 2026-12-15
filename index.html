@@ -4744,7 +4744,7 @@
     if (run.status === 'failed' && !todos.some(todo => todo.relay_failure && todo.source === run.id)) return null
     const version = current.constraintsVersion
     const historyVersion = current.historyVersion
-    return { key: JSON.stringify([project.id, run.id, run.status, version, historyVersion, todos.map(({ id, title, source, pinned }) => [id, title, source, pinned])]),
+    return { key: JSON.stringify([project.id, run.id, run.status, version, historyVersion, todos.map(({ id, title, source, pinned, revision }) => [id, title, source, pinned, revision])]),
       run: run.id, version, historyVersion }
   }
 

@@ -454,6 +454,42 @@ test('pinned and omitted tasks, cross-agent memory provenance, conflicts and ret
   assert.deepEqual(await hits('@Claude 草稿备份如何保留'),[])
 })
 
+test('local check skips an open todo but reappears after a rapid complete and reopen',async()=>{
+  mode='revision'
+  const cwd=join(root,'followup-revisions')
+  mkdirSync(cwd)
+  const {id:project}=await api('projects',{cwd})
+  const read=()=>api('state?project='+project)
+  const todo=(action,data)=>api('todo',{project,action,...data})
+  const run=async message=>{
+    const {id}=await api('run',{project,message,mode:'review'})
+    for(let i=0;i<100;i++){
+      const row=(await read()).runs.find(r=>r.id===id)
+      if(row?.status==='done')return id
+      await delay(30)
+    }
+    throw Error('check did not finish')
+  }
+  const suggestion=async run=>(await api('suggestion',{project,run})).suggestion
+  await todo('add',{title:'等待核对简报'})
+  const {id}= (await read()).todos[0]
+  await todo('pin',{id,pinned:true})
+  const draft=await suggestion(await run('@Codex 核对进度'))
+  assert.ok(draft.local && draft.text.includes('待办 #'+id+' '))
+  const check=await run(draft.text)
+  assert.equal(await suggestion(check),null)
+  const before=(await read()).todos[0]
+  assert.equal(before.state,'open')
+  await todo('complete',{id})
+  await todo('reopen',{id})
+  const reopened=(await read()).todos[0]
+  assert.equal(reopened.state,'open')
+  assert.equal(reopened.revision,before.revision+2)
+  assert.equal((await suggestion(check)).text,draft.text)
+  await todo('delete',{id})
+  assert.equal(await suggestion(check),null)
+})
+
 test('source changes refresh agent sessions and filter paraphrases from recall, summaries and handoffs',async()=>{
   mode='revision'
   const cwd=join(root,'versions')
