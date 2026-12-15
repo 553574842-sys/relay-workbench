@@ -839,12 +839,23 @@ function completeTodoFromRun(project, id, evidence) {
   `).run(evidence, id, project)
 }
 
+// An open item can be closed and reopened under the same ID and title. Check
+// the observed revision inside the same transaction as every plugin change.
+const pluginTodoVersion = db.prepare(`SELECT coalesce(v.revision,0) AS revision FROM todos t
+  LEFT JOIN memory_todo_revisions v ON v.todo=t.id WHERE t.project=? AND t.id=? AND t.state!='deleted'`)
+function checkPluginTodoVersion(project, item) {
+  if (!Number.isSafeInteger(item.id) || !Number.isSafeInteger(item.revision) ||
+      pluginTodoVersion.get(project,item.id)?.revision !== item.revision)
+    throw Error('待办已变化或不存在，请刷新后重试。')
+}
+
 // A Codex plugin can report ordinary work, but it cannot supply verified test exits or approve reviews.
 function syncCodexTodos(project, data) {
   if (data.identity !== dataIdentity || data.cwd !== project.cwd) throw Error('项目或工作台已变化，请重新打开待办。')
   const id = project.id
   transact(() => {
     if (data.action === 'sync') {
+      if (data.syncVersion !== 2) throw Error('当前会话仍使用旧版待办同步，请用新版插件开启新会话。')
       const thread = clean(data.thread, 150, '会话')
       const turn = clean(data.turn, 150, '轮次')
       if (!Array.isArray(data.changes) || data.changes.length > 15) throw Error('待办更新超过上限。')
@@ -856,7 +867,8 @@ function syncCodexTodos(project, data) {
           if (todo) db.prepare('INSERT INTO codex_todo_sources VALUES (?, ?, ?, ?)').run(todo, thread, turn, quote)
           continue
         }
-        const row = Number.isSafeInteger(change.id) && openTodoTitle.get(id, change.id)
+        checkPluginTodoVersion(id, change)
+        const row = openTodoTitle.get(id, change.id)
         if (!row || testRequest.test(row.title) || /^\[R\d+\]/.test(row.title) ||
             db.prepare('SELECT 1 FROM relay_todos WHERE todo=?').get(change.id))
           throw Error('仅能同步未完成的普通待办，测试和接力验收请在工作台留证。')
@@ -865,7 +877,8 @@ function syncCodexTodos(project, data) {
     } else if (data.action === 'add') todoAdd(id, data.title)
     else {
       const state = new Map([['complete','done'], ['reopen','open'], ['delete','deleted']]).get(data.action)
-      if (!state || !Number.isSafeInteger(data.id) || !['open','done'].includes(data.previous) ||
+      checkPluginTodoVersion(id, data)
+      if (!state || !['open','done'].includes(data.previous) ||
           !db.prepare('UPDATE todos SET state=?, evidence=? WHERE project=? AND id=? AND state=? AND title=?')
             .run(state, state === 'done' ? 'Codex 面板手动勾选' : '', id, data.id, data.previous, clean(data.title, 240, '待办')).changes)
         throw Error('待办已变化或不存在，请刷新后重试。')

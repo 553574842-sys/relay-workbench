@@ -1,6 +1,7 @@
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { tmpdir } from 'node:os'
+import { createHash } from 'node:crypto'
 import { rm } from 'node:fs/promises'
 import { renameSync, realpathSync } from 'node:fs'
 import { registerHooks } from 'node:module'
@@ -554,6 +555,39 @@ test('three provider failures stop new requests and recovery requires a successf
   assert.equal((await probe()).connection.status,'verified')
   assert.equal((await send()).status,'done')
   assert.equal(calls.length-start,6)
+})
+
+test('Codex sync respects user reopen, deletion and test evidence even on a delayed batch',async()=>{
+  const cwd=join(root,'plugin-sync')
+  mkdirSync(cwd)
+  const {id:project}=await api('projects',{cwd})
+  const identity=createHash('sha256').update(data.toUpperCase()).digest('hex')
+  const change=(action,params={})=>api('codex-todos',{project,cwd,identity,action,...params})
+  const sync=(changes,extra={})=>change('sync',{thread:'sample',turn:'test',syncVersion:2,changes,...extra})
+  const list=async()=>(await api('state?project='+project)).todos
+  const item={title:'保留证据',source:'确认保留证据'}
+  await assert.rejects(sync([item],{syncVersion:undefined}),/旧版/)
+  await assert.rejects(sync([item],{cwd:repo}),/项目或工作台/)
+  await sync([item])
+  const {title,id}= (await list())[0]
+  const mark={id,title,previous:'open',revision:0}
+  await change('complete',mark)
+  await change('reopen',{...mark,previous:'done',revision:1})
+  const late={id,revision:0,evidence:'原来的完成说明'}
+  await assert.rejects(change('delete',mark),/待办已变化/)
+  await assert.rejects(sync([{title:'应回滚',source:'旧轮次'},late]),/待办已变化/)
+  assert.deepEqual((await list()).map(row=>[row.id,row.state]),[[id,'open']])
+  await sync([{...late,revision:2,evidence:'已提交最新证据'}])
+  assert.match((await list())[0].evidence,/最新证据/)
+  await change('delete',{...mark,previous:'done',revision:3})
+  await sync([item])
+  assert.equal((await list()).length,0)
+  await change('add',{title:item.title})
+  await assert.rejects(sync([late]),/待办已变化/)
+  await sync([{title:'运行完整单测',source:'重新测试'}])
+  const test=(await list()).find(row=>row.title==='运行完整单测')
+  await assert.rejects(sync([{id:test.id,revision:0,evidence:'已跑完'}]),/工作台留证/)
+  assert.ok((await list()).every(row=>row.state==='open'))
 })
 
 test('Grok routine checks the original project inputs at approval and at handoff without a desktop app',async()=>{
