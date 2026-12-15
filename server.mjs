@@ -1779,7 +1779,7 @@ function decideRelay(project, data) {
   if(relay.setup.parallel) arbitration.check(relay.id,review,workflows.reviewRuns(relay.id))
   const origin = validateOriginalWorkspace(project, workspace)
   if (!review.applying || !gitReviewAlreadyApplied(origin, workspace, review, gitWorkspaces)) {
-    checkGitReview(origin, review)
+    checkGitReview(origin, review, gitWorkspaces)
     reviewTools.before(origin,relay.id,review)
     workflows.setApplying(relay.id, true)
     applyGitReview(origin, review, gitWorkspaces)

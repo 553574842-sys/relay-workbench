@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -47,6 +47,29 @@ test('deep storage paths support an independent reviewer with the exact writer s
   assert.equal(readFileSync(join(reader.root, 'change.txt'), 'utf8'), 'changed\r\n')
   assert.equal(readFileSync(join(repo, 'change.txt'), 'utf8'), 'before\r\n')
   assert.equal(git(repo, 'status', '--porcelain'), '')
+})
+
+test('restoring identical bytes after an edit is safe, a real change still blocks, user index stays intact', t => {
+  const { repo, storage } = setup(t)
+  const workspace = createGitWorkspace(repo, storage)
+  writeFileSync(join(workspace.root, 'change.txt'), 'from agent\r\n')
+  const review = captureGitReview(workspace, storage)
+  writeFileSync(join(repo, 'untouched.txt'), 'staged by user\r\n')
+  git(repo, 'add', 'untouched.txt')
+  const file = join(repo, 'change.txt')
+  const index = join(repo,'.git','index')
+  const unchanged = readFileSync(index)
+  const original = readFileSync(file)
+  writeFileSync(file, 'local!\r\n')
+  utimesSync(file, 1000000000, 1000000000)
+  assert.throws(() => checkGitReview(repo, review, storage), /冲突/)
+  assert.equal(readFileSync(file, 'utf8'), 'local!\r\n')
+  writeFileSync(file, original)
+  utimesSync(file, 1000000001, 1000000001)
+  checkGitReview(repo, review, storage)
+  applyGitReview(repo, review, storage)
+  assert.equal(readFileSync(file, 'utf8'), 'from agent\r\n')
+  assert.deepEqual(readFileSync(index), unchanged)
 })
 
 test('revert checks every path, preserves the real index and separates later work', t => {

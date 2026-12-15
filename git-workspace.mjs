@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { copyFileSync, lstatSync, readFileSync, readlinkSync, openSync, closeSync, fstatSync, writeSync, ftruncateSync, mkdirSync, mkdtempSync, realpathSync as fsRealpath, unlinkSync, rmdirSync } from 'node:fs'
 import { isAbsolute, join, relative, sep } from 'node:path'
+import { tmpdir } from 'node:os'
 
 // Git and fs.promises.realpath expand Windows 8.3 aliases. Use that same identity for every ownership check.
 const realpathSync=fsRealpath.native
@@ -240,18 +241,28 @@ export function reverseGitReview(origin, workspace, review, storage, expected, o
   })
 }
 
-export function checkGitReview(origin, review) {
+// Refresh only a private copy. A touched and restored file can have stale
+// timestamps even when its content matches. Never add paths to the index.
+function withReviewIndex(origin, storage, run) {
+  const original = git(origin, ['rev-parse', '--path-format=absolute', '--git-path', 'index']).toString('utf8').trim()
+  return privateIndex(storage, index => {
+    copyFileSync(original, index)
+    git(origin, ['update-index', '-q', '--refresh'], { index })
+    return run(index)
+  })
+}
+
+export function checkGitReview(origin, review, storage = tmpdir()) {
   verifyIndex(origin, review)
-  if (review.patch.length) git(origin, ['apply', '--check', '--index', '--whitespace=nowarn', '-'],
-    { input: review.patch, message: '原项目的待应用文件存在改动或冲突。请核对后重试。' })
+  if (review.patch.length) withReviewIndex(origin, storage, index => {
+    git(origin, ['apply', '--check', '--index', '--whitespace=nowarn', '-'],
+      { index, input: review.patch, message: '原项目的待应用文件存在改动或冲突。请核对后重试。' })
+  })
 }
 
 export function applyGitReview(origin, review, storage) {
   if (!review.patch.length) return
-  // An alternate index gives Git its text conversion and conflict checks without staging the user's changes.
-  const original = git(origin, ['rev-parse', '--path-format=absolute', '--git-path', 'index']).toString('utf8').trim()
-  privateIndex(storage, index => {
-    copyFileSync(original, index)
+  withReviewIndex(origin, storage, index => {
     git(origin, ['apply', '--index', '--whitespace=nowarn', '-'], { index, input: review.patch, message: '应用审阅补丁失败。' })
   })
 }
