@@ -53,5 +53,36 @@ test('suggestion feedback is scoped, deduplicated and tied to a subsequent run i
   assert.equal(brief.suggestions.shown,1)
   assert.equal(brief.suggestions.finished,1)
   assert.equal(briefs.read(2).suggestions.shown,0)
+  assert.deepEqual(briefs.read(2).suggestions.periods,{})
+  assert.deepEqual(brief.suggestions.periods.recent,
+    {days:1,shown:1,adopted:1,sent:1,finished:1,failed:0,stopped:0})
   assert.ok(!JSON.stringify(db.prepare('SELECT * FROM suggestion_feedback').all()).includes('sensitive'))
+})
+
+test('suggestion comparison counts local display days, not elapsed time, and scopes pending and failed outcomes',t=>{
+  const db=new DatabaseSync(':memory:')
+  t.after(()=>db.close())
+  db.exec(`CREATE TABLE projects(id INTEGER PRIMARY KEY);
+    INSERT INTO projects VALUES(1),(2);
+    CREATE TABLE todos(id,project,state,pinned);
+    CREATE TABLE relay_batches(id,project,status);
+    CREATE TABLE runs(id INTEGER PRIMARY KEY,project,status,agent);
+    INSERT INTO runs VALUES(1,1,'done','codex'),(2,2,'done','dsh'),(3,1,'done','codex'),
+      (4,1,'failed','claude'),(5,1,'interrupted','dsh'),(6,1,'running','codex');`)
+  const briefs=createProjectBrief(db)
+  const add=db.prepare(`INSERT INTO suggestion_feedback(project,origin,token,kind,shown,adopted,sent_run)
+    VALUES(?,?,?,'draft',datetime('now','localtime','start of day',?,'utc'),?,?)`)
+  for(const [i,[age,sent]] of [[0,6],[0,5],[29,4],[30,3],[59,null],[60,null]].entries()){
+    add.run(1,1,String(i),'-'+age+' days',sent?'adopted':null,sent)
+  }
+  add.run(2,2,'separate','-2 days',null,null)
+  const m=briefs.read(1).suggestions
+  assert.equal(m.shown,6)
+  assert.equal(m.firstDay,db.prepare("SELECT date('now','localtime','-60 days') AS day").get().day)
+  assert.deepEqual(m.periods.recent,{days:2,shown:3,adopted:3,sent:3,finished:0,failed:1,stopped:1})
+  assert.deepEqual(m.periods.previous,{days:2,shown:2,adopted:1,sent:1,finished:1,failed:0,stopped:0})
+  db.exec("UPDATE runs SET status='done' WHERE id=6")
+  assert.equal(briefs.read(1).suggestions.periods.recent.finished,1)
+  assert.equal(briefs.read(2).suggestions.periods.recent.shown,1)
+  assert.equal(briefs.read(2).suggestions.periods.previous,undefined)
 })

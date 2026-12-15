@@ -2647,6 +2647,8 @@
     briefKey=key
     get('brief-caption').textContent='项目摘要 · '+data.open+' 项待办 · '+data.total+' 条未结束接力'
     const box=get('brief-content')
+    const previous=box.querySelector('details[data-project]')
+    const wasOpen=previous?.dataset.project===String(project.id) && previous.open
     box.replaceChildren()
     if (last) {
       box.append(runLink(last.id,'最近运行 #'+last.id+' · '+labels[last.agent]+' · '+(statuses[last.status]||last.status),true))
@@ -2658,8 +2660,28 @@
     if(next) box.append(element('p',next.pinned?'已固定待办':'优先查看'),memoryResults([{kind:'todo',id:next.id,title:next.title}]))
     if(current.pending)box.append(button(current.pending+' 条记忆待确认',()=>showRecordsTab('memory'),'secondary'))
     const m=data.suggestions
-    box.append(element('p', m.first ? '从 '+m.first.slice(0,10)+' 起，下一步建议展示 '+m.shown+' 条，按 Tab 采纳 '+m.adopted+' 条，原样发送 '+m.sent+' 条，对应运行已完成 '+m.finished+' 条。' :
+    box.append(element('p', m.first ? '从 '+(m.firstDay || m.first.slice(0,10))+' 起，下一步建议展示 '+m.shown+' 条，按 Tab 采纳 '+m.adopted+' 条，原样发送 '+m.sent+' 条，对应运行已完成 '+m.finished+' 条。' :
         '还没有展示下一步建议的记录。','muted'))
+    if (m.periods?.recent || m.periods?.previous) {
+      const details=element('details')
+      details.dataset.project=String(project.id)
+      details.open=wasOpen
+      details.append(element('summary','下一步建议 · 近 30 天对比'))
+      for (const [key,label] of [['recent','近 30 天'],['previous','前 30 天']]) {
+        const stats=m.periods[key]
+        if (!stats) {
+          details.append(element('p',label+' · 暂无展示记录','muted'))
+          continue
+        }
+        const {days,shown,adopted,sent,finished,failed,stopped}=stats
+        const pending=sent-finished-failed-stopped
+        const rate=(adopted*100/shown).toFixed(1).replace(/\.0$/,'')
+        details.append(element('p',label+' · '+days+' 天有新建议，共 '+shown+' 条，采纳 '+adopted+' 条（'+rate+'%），原样发送 '+sent+' 条。'))
+        if (sent) details.append(element('p','对应运行已完成 '+finished+' 条，失败 '+failed+' 条，已停止 '+stopped+' 条，未结束 '+pending+' 条。','muted'))
+      }
+      details.append(element('p','按本机日期统计，近 30 天含今天。每条建议只在首次展示时计入，采纳率为按 Tab 采纳的条数占展示条数的比例。','muted'))
+      box.append(details)
+    }
   }
 
   function showRecordsTab(tab) {
