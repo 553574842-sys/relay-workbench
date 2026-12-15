@@ -31,7 +31,7 @@ import { createAgentResources } from './agent-resources.mjs'
 import { createWorkbenchSettings } from './workbench-settings.mjs'
 import { createScheduledReports } from './scheduled-reports.mjs'
 import { predictSuggestion } from './suggestions.mjs'
-import { checkNativeRelease, discoverAgentLaunchers, inspectAgentVersions, createAgentInstaller, latestAgentPackage, loadAgentLaunchers, repairCodexLauncher, spawnAgent } from './agent-launchers.mjs'
+import { checkNativeRelease, discoverAgentLaunchers, inspectAgentVersions, createAgentInstaller, latestAgentPackage, launcherAvailable, loadAgentLaunchers, repairCodexLauncher, spawnAgent } from './agent-launchers.mjs'
 import { editedReport, runReport } from './handoff.mjs'
 import { createProjectHistory, currentSummaries } from './project-history.mjs'
 import { createProjectSearch } from './project-search.mjs'
@@ -555,7 +555,7 @@ function withRuntime(run) {
   if (live) Object.assign(run, {
     batch: live.batch, parallelNode: live.parallelNode, output: live.output, progress: live.progress, approval: live.approval?.message,
     approvalRequest: live.approval?.id, approvalScope:live.approval?.scope, protocol:live.protocol?.summary,
-    stopping: live.controller.signal.aborted, ...(live.grokBot && { awaitingGrokBot: true }),
+    stopping: live.controller.signal.aborted, ...(live.grokBot && { awaitingGrokBot: true, grokDesktop:live.grokBot.desktop }),
   })
   return run
 }
@@ -924,6 +924,34 @@ function transact(work) {
   }
 }
 
+// An approval or a remote reply may arrive long after the draft was assembled.
+// Compare the selected inputs, not every edit made in the meantime.
+const grokTodos = db.prepare(`SELECT t.id,t.state,t.title,coalesce(v.revision,0) AS revision
+  FROM todos t LEFT JOIN memory_todo_revisions v ON v.todo=t.id
+  WHERE t.project=? AND t.id IN (SELECT value FROM json_each(?)) ORDER BY t.id`)
+function grokDraftGuard(project,run,entries,constraints,connection) {
+  const ids = JSON.stringify(entries.flatMap(e=>[
+    ...(e.openTodos || []), ...(e.retrievedMemory || []).filter(hit=>hit.kind==='todo'),
+  ]).map(todo=>todo.id))
+  const selectedTodos = () => JSON.stringify(grokTodos.all(project.id,ids))
+  const todos = selectedTodos()
+  const memoryVersion = projectMemory.revision(project.id)
+  const preferences = entries.find(e=>e.personalPreferences)?.personalPreferences
+  const history = entries.find(e=>e.projectHistory)?.projectHistory
+  return () => {
+    if (constraints.version !== projectConstraints(project.id).version || selectedTodos() !== todos ||
+        !sameRelayRoute(connection,connections.resolve('grokbot',project.cwd))) return false
+    if (preferences && JSON.stringify(preferences) !== JSON.stringify(personal.read().text)) return false
+    if (memoryVersion !== projectMemory.revision(project.id) && projectMemory.staleRun(project.id)(run.id)) return false
+    if (history) {
+      const current = scrubHistory(project.id,memory.snapshot(project.id).context)?.projectHistory
+      if (history.pinned && JSON.stringify(history.pinned)!==JSON.stringify(current?.pinned)) return false
+      if (history.summaries.some(row=>!current?.summaries.some(item=>item.id===row.id && item.summary===row.summary))) return false
+    }
+    return true
+  }
+}
+
 function awaitGrokBot(live, task, launcher, {cwd,progress}) {
   const signal = live.controller.signal
   return new Promise((resolve,reject) => {
@@ -939,8 +967,10 @@ function awaitGrokBot(live, task, launcher, {cwd,progress}) {
       live.grokBot=null
       reject(error)
     }
-    live.grokBot = { task, launcher, finish, fail, progress }
-    live.progress = '等待你在 Grok Bot 发送任务，并将回复导入工作台。'
+    const desktop = launcherAvailable('grokbot',launcher)
+    live.grokBot = { task, launcher, desktop, finish, fail, progress, current:live.grokCurrent }
+    live.progress = desktop ? '等待你在 Grok Bot 发送任务，并将回复导入工作台。' :
+      '请点「例程自动交接」核对接收端和本次任务，确认后发送。'
     signal.addEventListener('abort', abort, { once: true })
     grok.arm(live,cwd)
     updated()
@@ -1307,6 +1337,7 @@ function startStep(project, item, history, sequence, constraints, snapshot, conn
   live.history = tracking.history
   live.contextUsage = contextUsage
   live.testInput = item.testInput
+  if (item.agent==='grokbot') live.grokCurrent=grokDraftGuard(project,run,entries,constraints,connection)
   active.set(run.id, live)
   resources.touch(project.id)
   updated()
@@ -2345,6 +2376,8 @@ export const server = createServer(async (req, res) => {
       if(data.action==='preview-routine')return reply(res,grok.preview(draft))
       if(data.action==='send-routine')return reply(res,grok.send(live,data.approval))
       if (data.action === 'open') {
+        grok.validate(draft)
+        if(!draft.desktop) throw Error('未找到 Grok Bot 桌面应用，请核对例程或安装桌面应用。')
         const prefilled = Array.from(draft.task).length <= 1000
         const link = 'grokbot://app/v1/prompt' + (prefilled ? '?text=' + encodeURIComponent(draft.task.toWellFormed()) : '')
         const child = spawnAgent(draft.launcher, ['--', link], { detached: true, stdio: 'ignore' })
@@ -2353,6 +2386,7 @@ export const server = createServer(async (req, res) => {
         return reply(res, { prefilled, task: draft.task })
       }
       if (data.action === 'result') {
+        grok.validate(draft)
         const output = clean(data.output, 20000, 'Grok Bot 回复')
         draft.finish({ output })
         return reply(res, {})

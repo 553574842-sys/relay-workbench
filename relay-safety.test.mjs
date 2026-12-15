@@ -9,6 +9,7 @@ import { writeFileSync, readFileSync, mkdirSync, mkdtempSync, existsSync } from 
 import { execFileSync } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createServer } from 'node:net'
+import { createServer as createReceiver } from 'node:http'
 import { once } from 'node:events'
 const root=mkdtempSync(join(realpathSync.native(tmpdir()), 'relay-safety-'))
 const data=join(root,'data')
@@ -79,6 +80,21 @@ globalThis.mock=async (agent,opts)=>{
   const review={vote:mode==='disputed'&&agent==='dsh'?'revise':'approve',reason:'已独立审阅 '+agent}
   return {output:'ok\n<project-todos>'+JSON.stringify({step:'done',handoff:{review}})+'</project-todos>',testsVerified:true,testEvidence:'one passed'}
 }
+const sent=[]
+const grokReturnKey='test-local-grok-return-key-only'
+const receiver=createReceiver(async(req,res)=>{
+  let body=''
+  req.setEncoding('utf8')
+  for await(const chunk of req)body+=chunk
+  sent.push(JSON.parse(body))
+  res.end()
+})
+receiver.listen(0,'127.0.0.1')
+await once(receiver,'listening')
+const target='http://127.0.0.1:'+receiver.address().port
+Object.assign(process.env,{WORKBENCH_GROKBOT:join(root,'absent.exe'),RELAY_GROK_ROUTINE:target+'/event',
+  RELAY_GROK_TOKEN:'test-local-grok-routine-key-only',RELAY_GROK_RETURN:target+'/result',
+  RELAY_GROK_RETURN_TOKEN:grokReturnKey,RELAY_GROK_AUTO_PROJECT:''})
 const {server}=await import(projectModule('server.mjs'))
 if(!server.listening) await once(server,'listening')
 async function api(name,body){
@@ -128,6 +144,7 @@ const saved=await api('workflows',{project,action:'save',name:'parallel',mode:'w
 
 const parallel=saved.find(t=>t.name==='parallel').id
 after(async()=>{
+  await new Promise(resolve=>receiver.close(resolve))
   await new Promise(resolve=>server.close(resolve))
   assert.equal(realpathSync(root),root)
   await rm(root,{recursive:true,force:true,maxRetries:5})
@@ -537,6 +554,84 @@ test('three provider failures stop new requests and recovery requires a successf
   assert.equal((await probe()).connection.status,'verified')
   assert.equal((await send()).status,'done')
   assert.equal(calls.length-start,6)
+})
+
+test('Grok routine checks the original project inputs at approval and at handoff without a desktop app',async()=>{
+  const cwd=join(root,'grok')
+  mkdirSync(cwd)
+  const {id:project}=await api('projects',{cwd})
+  const read=()=>api('state?project='+project)
+  const launch=async(text='草稿备份多久自动归档')=>{
+    const {id}=await api('run',{project,message:'@GrokBot '+text,mode:'review'})
+    const action=(action,args)=>api('grokbot',{project,id,action,...args})
+    const plan=await action('preview-routine')
+    return {id,plan,action,send:()=>action('send-routine',{approval:plan.approval})}
+  }
+  const status=async job=>(await read()).runs.find(row=>row.id===job.id)
+  const saved=(action,data)=>api('project-memory',{project,action,...data})
+  const [item]=await saved('create',{text:'草稿备份保存 17 天后自动归档',sources:[]})
+  await saved('accept',{id:item.id})
+  const draft=await launch()
+  assert.equal((await status(draft)).grokDesktop,false)
+  assert.match(draft.plan.task,/17 天/)
+  await assert.rejects(draft.action('open'),/桌面应用/)
+  await saved('delete',{id:item.id})
+  await assert.rejects(draft.send(),/交接依据已变化/)
+  assert.equal((await status(draft)).status,'failed')
+
+  const todo=(action,data)=>api('todo',{project,action,...data})
+  await todo('add',{title:'仅此项目的待办'})
+  const source=(await read()).todos[0].id
+  const next=await launch()
+  assert.match(next.plan.task,/仅此项目的待办/)
+  await todo('delete',{id:source})
+  await assert.rejects(next.action('preview-routine'),/交接依据已变化/)
+  const before=await launch()
+  await api('constraints',{project,action:'add',text:'保持原始文案'})
+  await assert.rejects(before.action('result',{output:'old manual reply'}),/交接依据已变化/)
+  assert.equal(sent.length,0)
+
+  const pin=decisions=>api('history',{project,action:'pin',decisions,files:''})
+  await pin('原决定')
+  const received=async job=>{
+    const index=sent.length
+    await job.send()
+    for(let i=0;i<100 && !sent[index];i++)await delay(20)
+    assert.equal(sent[index].task,job.plan.task)
+    for(let i=0;i<100 && !(await status(job)).progress?.includes('等待执行回传');i++)await delay(20)
+    assert.match((await status(job)).progress,/等待执行回传/)
+    return sent[index].delivery
+  }
+  const reply=async(delivery,sequence,state,message)=>{
+    const response=await fetch(url+'/api/events/grokbot',{method:'POST',
+      headers:{'content-type':'application/json',authorization:'Bearer '+grokReturnKey},
+      body:JSON.stringify({delivery,sequence,state,message})})
+    assert.equal(response.status,200)
+  }
+  const inFlight=await launch('检查决定 → @Codex 不应执行')
+  const callCount=calls.length
+  const delivery=await received(inFlight)
+  await reply(delivery,1,'running','核对中')
+  await pin('取消原决定')
+  await reply(delivery,2,'done','expired-reply')
+  const rejected=await status(inFlight)
+  assert.equal(rejected.status,'failed')
+  assert.match(rejected.error,/回传内容未采用/)
+  assert.doesNotMatch(JSON.stringify(rejected),/expired-reply/)
+  assert.equal((await read()).relays.at(-1).status,'failed')
+  assert.equal(calls.length,callCount)
+
+  const valid=await launch()
+  const other=join(root,'grok-other')
+  mkdirSync(other)
+  const different=await api('projects',{cwd:other})
+  await api('constraints',{project:different.id,action:'add',text:'不相关的项目'})
+  await todo('add',{title:'新待办没有进入草稿'})
+  const current=await received(valid)
+  await reply(current,1,'done','valid result')
+  for(let i=0;i<100 && (await status(valid)).status==='running';i++)await delay(20)
+  assert.equal((await status(valid)).output,'valid result')
+  assert.equal(sent.length,2)
 })
 
 test('knowledge changes stop pending delivery and prevent export of superseded reports',async()=>{

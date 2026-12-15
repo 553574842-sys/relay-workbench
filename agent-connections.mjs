@@ -309,6 +309,7 @@ export function createAgentConnections(db, dataDir, {grokConfig}={}) {
     const generation = saved?.generation ? [saved.generation] : []
     const parts = { binary: digest(program), selection: digest([selection, generation]) }
     const native = selection === 'native'
+    const routine = agent === 'grokbot' && native && grokConfig?.target
     const route = native ? defaultRoute(agent) : candidates(agent).find(item => item.id === selection)
     const binding = { id: selection, label: route?.label || 'Claude Code · 阿里云百炼', source: route?.source, model: route?.model }
     let problem
@@ -317,9 +318,9 @@ export function createAgentConnections(db, dataDir, {grokConfig}={}) {
       problem = new ConnectionError('configuration', '百炼配置或凭证不可用，请检查 CC Switch 中已选择的配置。')
     } else if (!native && route.invalidModel) {
       problem = new ConnectionError('model', '模型配置格式无效，请检查当前连接的模型名称。')
-    } else if (isAbsolute(launcher.file) && !existsSync(launcher.file)) {
+    } else if (!routine && isAbsolute(launcher.file) && !existsSync(launcher.file)) {
       problem = new ConnectionError('launcher', '已配置的启动程序已移动或删除，请检查 Agent 路径。')
-    } else if (agent === 'grokbot' && !launcherAvailable(agent, launcher)) {
+    } else if (agent === 'grokbot' && !routine && !launcherAvailable(agent, launcher)) {
       problem = new ConnectionError('launcher', '未找到 Grok Bot 桌面应用，请在 Agent 设置中重新检测。')
     }
     if (native) {
@@ -330,7 +331,7 @@ export function createAgentConnections(db, dataDir, {grokConfig}={}) {
       if(agent==='grokbot'&&(grokConfig?.target||grokConfig?.scope)){
         parts.routine=digest(grokConfig)
         generation.push(parts.routine)
-        if(grokConfig.scope===cwd&&grokConfig.target)binding.label='Grok Bot 例程 · '+grokConfig.target.origin
+        if(routine && (grokConfig.scope===cwd || !launcherAvailable(agent,launcher))) binding.label='Grok Bot 例程 · '+routine.origin
       }
       binding.model = info.model
       return { ...binding, launcher, problem, parts, revision: digest([selection, program, info.identity, ...generation]),
@@ -371,6 +372,7 @@ export function createAgentConnections(db, dataDir, {grokConfig}={}) {
         available: launcherAvailable(agent, current.launcher) },
       modelPreference:current.preference, route: publicRoute(current), choices: agent === 'claude' ? candidates(agent).map(publicRoute) : [], tests,
       connection: current.problem ? { status: 'failed', ...connectionFailure(current.problem, current) }
+        : agent === 'grokbot' && grokConfig?.target ? { status:'routine', origin:grokConfig.target.origin }
         : agent === 'grokbot' ? { status: 'manual', message: '使用桌面应用内当前登录的账号。' }
           : timeline(agent, current.revision) }
   }

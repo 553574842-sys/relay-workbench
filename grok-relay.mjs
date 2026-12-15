@@ -30,7 +30,18 @@ export function grokRelay(config,{fetcher=fetch,timeout=15*60*1000}={}){
   const {target,token,callback,receiver,scope}=config
   const redact=text=>redactConnectionText(text,[token,receiver,callback,target?.href])
   const protect=text=>redact(text).replace(/((?:api[_-]?key|token|password|secret|密钥|密码)["']?\s*[:=：]\s*["']?)[^\s"',}]+/gi,'$1[已隐藏]')
+  const changed = 'Grok Bot 交接依据已变化，已停止此任务。请核对最新项目记录并重新派活。'
+  function current(draft){
+    try { return draft.current() === true } catch { return false }
+  }
+  function validate(draft){
+    if(current(draft))return
+    const error=new GrokDeliveryError(changed)
+    draft.fail(error)
+    throw error
+  }
   function preview(draft){
+    validate(draft)
     if(!target)return {configured:false}
     return {configured:true,origin:target.origin,returnOrigin:new URL(callback).origin,
       task:protect(draft.task),approval:draft.approval,local:target.protocol==='http:'}
@@ -52,6 +63,7 @@ export function grokRelay(config,{fetcher=fetch,timeout=15*60*1000}={}){
     const draft=live.grokBot
     if(!draft||!approval||draft.approval!==approval||live.controller.signal.aborted)throw Error('请重新核对此次任务。')
     if(!target)throw Error('未配置 Grok Bot 例程和独立的结果回传地址。')
+    validate(draft)
     live.grokBot=null
     const delivery=randomUUID()
     const signal=live.controller.signal
@@ -73,6 +85,7 @@ export function grokRelay(config,{fetcher=fetch,timeout=15*60*1000}={}){
     const job={seq:0,notify(event){
       if(!accepted){pending=event;return}
       receipt.sequence=job.seq
+      if(!current(draft))return fail(changed+' 已发出的请求无法撤回，回传内容未采用。')
       if(event.state==='failed')return fail('Grok Bot 例程未完成。'+event.message.slice(0,500))
       receipt.state=event.state
       if(event.state==='running')return draft.progress('Grok Bot 执行中 · '+event.message.slice(0,400))
@@ -107,5 +120,5 @@ export function grokRelay(config,{fetcher=fetch,timeout=15*60*1000}={}){
     if(!target){draft.fail(new GrokDeliveryError('Grok Bot 自动交接配置不完整，已停止。'));return}
     send(live,draft.approval)
   }
-  return {preview,send,receive,arm}
+  return {preview,send,receive,arm,validate}
 }

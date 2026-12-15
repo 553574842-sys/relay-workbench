@@ -1605,8 +1605,8 @@
     return button('查看 Agent 设置', () => openAgentSetup(agent), 'secondary')
   }
 
-  const connectionStatuses = { recent: '最近任务成功', issue: '最近任务连接失败', verified: '连接验证通过', failed: '连接验证失败', unverified: '连接未验证', manual: '在桌面端发送与回复' }
-  const agentStatusIcons = { recent:'✓', issue:'!', verified: '✓', failed: '!', unverified: '○', manual: '↗', missing: '–' }
+  const connectionStatuses = { recent: '最近任务成功', issue: '最近任务连接失败', verified: '连接验证通过', failed: '连接验证失败', unverified: '连接未验证', manual: '在桌面端发送与回复', routine:'已配置例程' }
+  const agentStatusIcons = { recent:'✓', issue:'!', verified: '✓', failed: '!', unverified: '○', manual: '↗', routine:'↗', missing: '–' }
 
   function renderAgentSetup(rows) {
     agentRows = rows
@@ -1625,7 +1625,7 @@
       }, 'agent-choice')
       control.setAttribute('aria-pressed', String(agent === current))
       control.setAttribute('aria-controls', detail.id)
-      const state = agent.launcher.available ? agent.connection.status : 'missing'
+      const state = agent.launcher.available || agent.connection.status==='routine' ? agent.connection.status : 'missing'
       const status = connectionStatuses[state] || '未找到可用启动程序'
       const icon = element('span', agentStatusIcons[state], 'agent-choice-status')
       icon.dataset.state = state
@@ -1653,12 +1653,13 @@
     const { launcher, route, connection } = agent
     const title = element('h3', agent.label)
     title.id = 'agent-detail-title'
-    const state = launcher.available ? connection.status : 'missing'
+    const state = launcher.available || connection.status==='routine' ? connection.status : 'missing'
     const status = connectionStatuses[state] || '未找到可用启动程序'
     const caption = route.id === 'native' && agent.agent !== 'grokbot' ? '本机 CLI' : route.label
     const overview = element('div', null, 'agent-setting-overview')
     const currentConnection = element('p', caption + ' · ' + status)
     overview.append(currentConnection)
+    if(state==='routine' && launcher.available) overview.append(element('p','例程 · '+connection.origin,'muted'))
     const prefix = route.label + ' · '
     const message = connection.message || ''
     const reason = message.startsWith(prefix) ? message.slice(prefix.length) : message
@@ -1675,7 +1676,7 @@
     const advancedTitle = element('summary', '高级设置')
     advanced.append(advancedTitle)
     const info = element('dl')
-    const model = agent.agent === 'grokbot' ? '由 Grok Bot 桌面应用决定' :
+    const model = state==='routine' ? '由接收任务的 Grok Bot 决定' : agent.agent === 'grokbot' ? '由 Grok Bot 桌面应用决定' :
       route.model || (route.id === 'native' ? '由本机 CLI 配置决定（未报告具体模型）' : '当前路由未提供有效模型')
     const version = agent.file === launcher.file ? agent.version : null
     const verify = connection.verification || connection
@@ -1790,7 +1791,7 @@
         advanced.open = true
         advancedTitle.focus()
       }, 'secondary'))
-    } else if (state !== 'manual') {
+    } else if (state !== 'manual' && state !== 'routine') {
       const needsCheck = state === 'unverified' || (state === 'failed' && !['monthly_quota', 'quota', 'rate'].includes(connection.code))
       const verify = button(connection.paused ? '验证原连接并解除暂停' : needsCheck ? '验证连接' : '重新验证连接', () => verifyAgentConnections(agent.agent), 'secondary')
       verify.id = 'agent-verify-current'
@@ -4258,7 +4259,8 @@
     },'secondary')
     const actions = element('div', null, 'actions')
     actions.append(submit, blocked)
-    section.append(open, routine, copy, feedback, draft, reply, actions)
+    if(run.grokDesktop===false) section.append(routine, feedback, blocked)
+    else section.append(open, routine, copy, feedback, draft, reply, actions)
     return section
   }
 
@@ -4696,6 +4698,7 @@
 
   function agentDispatchIssue(row) {
     if (!row) return
+    if (row.connection.status==='routine') return
     if (!row.launcher.available) return '未找到启动程序'
     if (row.status === 'unverified') return '启动验证未通过'
     if (['failed','issue'].includes(row.connection.status)) return connectionStatuses[row.connection.status]
