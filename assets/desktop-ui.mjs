@@ -12,7 +12,43 @@ function loadScript(url) {
   })
 }
 
-export function connectDesktop(selectedProject) {
+export function connectDesktop(selectedProject,onPick,canClosePane,settings=()=>({terminalLines:2000,terminalSize:13,previewZoom:100})) {
+  let main=true
+  const arrange=document.createElement('dialog')
+  arrange.id='layout-options'
+  arrange.setAttribute('aria-label','窗口与分屏')
+  document.body.append(arrange)
+  $('desktop-layout').onclick=()=>{
+    const header=document.createElement('div')
+    header.className='section-bar'
+    const title=document.createElement('h2')
+    title.textContent='窗口与分屏'
+    const cancel=document.createElement('button')
+    cancel.textContent='取消'
+    cancel.onclick=()=>arrange.close()
+    header.append(title,cancel)
+    const actions=document.createElement('div')
+    actions.className='actions'
+    for(const [action,label] of [['right','左右分屏'],['below','上下分屏'],['window','新窗口'],['close','关闭当前分屏']]) {
+      if(action==='close'&&main)continue
+      const button=document.createElement('button')
+      button.type='button'
+      button.className='secondary'
+      button.dataset.layout=action
+      button.textContent=label
+      button.onclick=()=>{
+        if(action==='close'&&(!canClosePane()||project&&!confirm('关闭后将结束这一屏的终端会话。确认关闭？')))return
+        arrange.close()
+        send('layout',{action,project:selectedProject()?.id||0})
+      }
+      actions.append(button)
+    }
+    const hint=document.createElement('p')
+    hint.className='muted'
+    hint.textContent='拖动分隔线调整大小。最多同时打开 4 个工作区，重启后恢复布局。'
+    arrange.replaceChildren(header,actions,hint)
+    arrange.showModal()
+  }
   const panel = $('terminal-panel')
   const screen = $('terminal-screen')
   const status = $('terminal-status')
@@ -23,7 +59,7 @@ export function connectDesktop(selectedProject) {
   let project
   let libraries
   let fitFrame
-  let previewOpener
+  let previewOpener,previewProject
 
   function updateTerminalLabel() {
     const label = panel.hidden && project ? '恢复终端' : '终端'
@@ -80,8 +116,8 @@ export function connectDesktop(selectedProject) {
         if (panel.hidden) return
         const style = getComputedStyle(document.documentElement)
         terminal = new window.Terminal({
-          scrollback: 2000,
-          fontSize: 13,
+          scrollback: settings().terminalLines,
+          fontSize: settings().terminalSize,
           fontFamily: 'Consolas, Microsoft YaHei UI, monospace',
           theme: {
             background: style.getPropertyValue('--surface').trim(),
@@ -109,11 +145,23 @@ export function connectDesktop(selectedProject) {
 
   bridge.addEventListener('message', ({ data }) => {
     switch (data.kind) {
+      case 'layout-limit':
+        $('status').textContent='已打开 4 个工作区，请先关闭一个分屏或窗口。'
+        break
       case 'desktop-ready':
+        main=data.main!==false
         $('desktop-tools').hidden = false
         break
       case 'browser-preview-open':
+        previewProject=selectedProject()
         previewOpener = document.activeElement
+        break
+      case 'browser-selection':
+        if(previewProject?.id&&previewProject.id===selectedProject()?.id) onPick(previewProject,data)
+        else $('status').textContent='请先打开对应项目，再进行点选。'
+        break
+      case 'browser-selection-expired':
+        $('status').textContent='原预览已切换，请打开浏览器核对地址。'
         break
       case 'browser-preview-return':
         if (previewOpener?.isConnected) previewOpener.focus({ preventScroll: true })
@@ -138,6 +186,16 @@ export function connectDesktop(selectedProject) {
         break
     }
   })
+  function applyTools() {
+    const {previewZoom,terminalSize,terminalLines} = settings()
+    send('preview-zoom',{percent:previewZoom})
+    if (!terminal) return
+    if (terminal.options.scrollback !== terminalLines) terminal.options.scrollback = terminalLines
+    if (terminal.options.fontSize !== terminalSize) terminal.options.fontSize = terminalSize
+    resize()
+  }
+  window.addEventListener('relay-tool-settings',applyTools)
+  applyTools()
   send('desktop-hello')
   $('open-browser').onclick = () => send('browser-open')
   terminalButton.onclick = async () => {

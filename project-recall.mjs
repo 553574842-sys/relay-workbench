@@ -34,6 +34,8 @@ function referencedRecords(query) {
   return { refs, rounds, agents: agentNames(text), lastNode: /最后\s*(?:一位|一棒|的节点)/.test(text) }
 }
 
+export const hasRecordReference = query => Boolean(referencedRecords(query))
+
 export function createExactRecall(db) {
   const runRecord = db.prepare(`
     SELECT r.id,r.agent,r.status,r.task,r.output,r.error,rr.report,rc.tests,

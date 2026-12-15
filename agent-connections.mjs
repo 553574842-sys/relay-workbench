@@ -175,9 +175,40 @@ function bailianProfiles() {
   } catch { return [] }
 }
 
-export function createAgentConnections(db, dataDir) {
+// A connectivity probe and an actual job have different meanings. Only compare
+// observations of the same configuration. A test failure is not a route failure.
+export function connectionTimeline(db,agent,revision,check) {
+  const latest = db.prepare(`SELECT r.id,r.created,r.status,c.error_code AS code
+    FROM runs r JOIN run_connections c ON c.run=r.id
+    WHERE r.agent=? AND c.revision=? AND r.status IN ('done','failed')
+    ORDER BY r.id DESC LIMIT 1`).get(agent,revision)
+  const verification = check || { status:'unverified' }
+  if (!latest || (check && latest.created <= check.checked) || (latest.status !== 'done' && !latest.code))
+    return { ...verification, verification, latest }
+  return { status:latest.status === 'done' ? 'recent' : 'issue', latest, verification }
+}
+
+// These fingerprints explain a rejection. Only the full revision can permit a resume.
+export function routeIssue(agent, label, saved, current) {
+  if (current.problem) return { agent, message: label + ' · ' + current.problem.message }
+  if (!saved?.revision) return { agent, message: label + ' 缺少原连接记录，不能自动续跑。' }
+  if (saved.revision === current.revision) return null
+  const differences = []
+  if (saved.route?.id !== current.id) differences.push('路由')
+  if (saved.route?.model !== current.model) differences.push('模型')
+  for (const [key, name] of Object.entries({ binary:'启动程序', selection:'连接选择', files:'配置或凭据文件', env:'运行环境' })) {
+    if (saved.parts?.[key] && current.parts?.[key] && saved.parts[key] !== current.parts[key]) differences.push(name)
+  }
+  const reason = differences.length ? differences.join('、') + '发生变化' : '连接指纹变化，原记录不足以确定具体差异'
+  return { agent, message: label + ' · ' + reason + '。已保留断点，请核对并恢复原配置。' }
+}
+
+export function createAgentConnections(db, dataDir, {grokConfig}={}) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS agent_routes (agent TEXT PRIMARY KEY, route TEXT NOT NULL, generation INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS agent_model_pins (
+      agent TEXT NOT NULL, route TEXT NOT NULL, base TEXT NOT NULL, model TEXT NOT NULL, PRIMARY KEY(agent,route)
+    );
     CREATE TABLE IF NOT EXISTS agent_connection_checks (
       agent TEXT PRIMARY KEY, revision TEXT NOT NULL, status TEXT NOT NULL, code TEXT, message TEXT, checked TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
@@ -204,12 +235,44 @@ export function createAgentConnections(db, dataDir) {
     set.run(agent, route, 1)
   }
 
-  function resolve(agent, cwd) {
+  const pinRow=db.prepare('SELECT base,model FROM agent_model_pins WHERE agent=? AND route=?')
+  function resolve(agent,cwd,base=resolveBase(agent,cwd)) {
+    if(!['codex','claude','dsh','antigravity'].includes(agent)) return base
+    const pin=pinRow.get(agent,base.id)
+    const preference={value:pin?.model||'',version:digest([agent,base.id,base.revision,pin])}
+    if(!pin)return {...base,preference}
+    const connection={...base,preference,pinnedModel:pin.model,model:pin.model,
+      revision:digest([base.revision,pin.base,pin.model]),suggestionsCompatible:false}
+    if(base.revision!==pin.base){
+      connection.problem=new ConnectionError('model','指定模型时使用的连接或本机配置已变化。请核对原设置，或在高级设置中重新指定模型。')
+    }
+    if(agent==='claude' && base.claudeDir){
+      connection.env={...base.env,ANTHROPIC_MODEL:pin.model,CLAUDE_CODE_SUBAGENT_MODEL:pin.model}
+    }
+    return connection
+  }
+
+  function setModel({agent,version,model,confirm},cwd) {
+    if(!['codex','claude','dsh','antigravity'].includes(agent)||confirm!==true)throw Error('请确认当前 Agent 的模型设置。')
+    const base=resolveBase(agent,cwd)
+    const current=resolve(agent,cwd,base)
+    if(version!==current.preference.version) throw Error('连接或模型已变化，请重新打开设置。')
+    if(model==='') {
+      db.prepare('DELETE FROM agent_model_pins WHERE agent=? AND route=?').run(agent,current.id)
+      return
+    }
+    if(!validModel(model)||!/^[a-z0-9]/i.test(model)||/^(?:auto$|default$|sk-|ghp_|github_pat_|eyJ|https?:)/i.test(model)) throw Error('请输入明确的模型 ID，或留空使用原配置。')
+    if(base.problem) throw base.problem
+    db.prepare('INSERT OR REPLACE INTO agent_model_pins VALUES(?,?,?,?)').run(agent,base.id,base.revision,model)
+  }
+
+  function resolveBase(agent, cwd) {
     const launcher = agentLauncher(agent)
     const program = [launcher, changeMarker(launcher.file)]
     const saved = read.get(agent)
     const selection = saved?.route || 'native'
     const generation = saved?.generation ? [saved.generation] : []
+    const parts = { binary: digest(program), selection: digest([selection, generation]) }
     const native = selection === 'native'
     const route = native ? defaultRoute(agent) : candidates(agent).find(item => item.id === selection)
     const binding = { id: selection, label: route?.label || 'Claude Code · 阿里云百炼', source: route?.source, model: route?.model }
@@ -226,15 +289,22 @@ export function createAgentConnections(db, dataDir) {
     }
     if (native) {
       const info = nativeIdentity(agent, cwd)
+      parts.files = digest(info.identity[0])
+      parts.env = digest(info.identity[1])
+      if(agent==='grokbot'&&(grokConfig?.target||grokConfig?.scope)){
+        parts.routine=digest(grokConfig)
+        generation.push(parts.routine)
+        if(grokConfig.scope===cwd&&grokConfig.target)binding.label='Grok Bot 例程 · '+grokConfig.target.origin
+      }
       binding.model = info.model
-      return { ...binding, launcher, problem, revision: digest([selection, program, info.identity, ...generation]),
+      return { ...binding, launcher, problem, parts, revision: digest([selection, program, info.identity, ...generation]),
         suggestionsCompatible: info.suggestionsCompatible, secrets: info.secrets }
     }
     const env = Object.fromEntries(Object.keys(process.env).filter(key => claudeVariables.test(key)).map(key => [key, undefined]))
     const revision = digest([selection, program, route?.model, route?.env, ...generation])
     const claudeDir = join(dataDir, 'claude-routes', digest(selection).slice(0, 24))
     return {
-      ...binding, launcher, problem, revision, claudeDir, secrets: [route?.auth],
+      ...binding, launcher, problem, parts: { ...parts, env: digest([route?.env]) }, revision, claudeDir, secrets: [route?.auth],
       env: { ...env, CLAUDE_CONFIG_DIR: claudeDir, ANTHROPIC_BASE_URL: tokenPlan, ANTHROPIC_AUTH_TOKEN: route?.auth,
         ANTHROPIC_MODEL: route?.model,
         ANTHROPIC_DEFAULT_HAIKU_MODEL: validModel(route?.env.ANTHROPIC_DEFAULT_HAIKU_MODEL) ? route.env.ANTHROPIC_DEFAULT_HAIKU_MODEL : 'qwen3.6-flash',
@@ -259,10 +329,10 @@ export function createAgentConnections(db, dataDir) {
     return {
       launcher: { file: isAbsolute(current.launcher.file) ? current.launcher.file : null,
         available: launcherAvailable(agent, current.launcher) },
-      route: publicRoute(current), choices: agent === 'claude' ? candidates(agent).map(publicRoute) : [], tests,
+      modelPreference:current.preference, route: publicRoute(current), choices: agent === 'claude' ? candidates(agent).map(publicRoute) : [], tests,
       connection: current.problem ? { status: 'failed', ...connectionFailure(current.problem, current) }
         : agent === 'grokbot' ? { status: 'manual', message: '使用桌面应用内当前登录的账号。' }
-          : checkRow.get(agent, current.revision) || { status: 'unverified' } }
+          : connectionTimeline(db,agent,current.revision,checkRow.get(agent, current.revision)) }
   }
 
   function finishCheck(agent, route, error) {
@@ -273,5 +343,5 @@ export function createAgentConnections(db, dataDir) {
       .run(agent, route.revision, error ? 'failed' : 'verified', detail?.code ?? null, detail ? connectionFailureText(detail) : null)
   }
 
-  return { select, resolve, ready, describe, publicRoute, finishCheck }
+  return { select, setModel, resolve, ready, describe, publicRoute, finishCheck }
 }

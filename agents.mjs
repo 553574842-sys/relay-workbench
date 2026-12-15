@@ -1,5 +1,6 @@
 import { createInterface } from 'node:readline'
 import { agentLauncher, spawnAgent } from './agent-launchers.mjs'
+import { codexSuiteProof } from './project-tests.mjs'
 import { captureCommand, captureEdits } from './handoff.mjs'
 import { ConnectionError } from './agent-connections.mjs'
 import { projectTestToolName, createAgentTestTool } from './agent-test-tool.mjs'
@@ -34,6 +35,7 @@ export async function runCodex(options) {
   const args = ['app-server', '--listen', 'stdio://']
   if (process.platform === 'win32') args.push('-c', 'features.prefer_mxc=true')
   const child = launch('codex', args, options)
+  options.onChild?.(child)
   let output = '', errorText = '', threadId, turnId, id = 0, stopping = false
   let finish
   let protocolFailure
@@ -83,8 +85,11 @@ export async function runCodex(options) {
     const p = event.params || {}
     if (event.method && event.id !== undefined) {
       if (['item/commandExecution/requestApproval', 'item/fileChange/requestApproval'].includes(event.method)) {
-        const prompt = p.command || p.reason || (event.method.includes('fileChange') ? '修改工作区文件' : '执行命令')
-        options.approve(prompt).then(approved => send({ id: event.id, result: { decision: approved ? 'accept' : 'decline' } }))
+        const file = event.method.includes('fileChange')
+        const prompt = file ? [p.grantRoot,p.reason].filter(Boolean).join('\n') :
+          p.command && [p.command,p.cwd,p.reason].filter(Boolean).join('\n')
+        if(!prompt) options.progress('Codex 未提供具体操作，授权请求已拒绝。')
+        options.approve(prompt,file?'file':'command').then(approved => send({ id: event.id, result: { decision: approved ? 'accept' : 'decline' } }))
       } else {
         send({ id: event.id, error: { code: -32601, message: 'Workbench does not support this request' } })
       }
@@ -103,10 +108,15 @@ export async function runCodex(options) {
     }
     if (event.method === 'item/completed') {
       if (p.item?.type === 'commandExecution') {
-        captureCommand(runtime, p.item, started.get(p.item.id))
+        const previous = started.get(p.item.id)
+        captureCommand(runtime, p.item, previous)
+        if (runtime.commands.has(p.item.id)) {
+          try { runtime.proof = codexSuiteProof(options.cwd, p.item, previous) }
+          catch { runtime.proof = undefined }
+        }
         started.delete(p.item.id)
       }
-      if (p.item?.type === 'fileChange') captureEdits(runtime, p.item)
+      if (p.item?.type === 'fileChange') { runtime.proof = undefined; captureEdits(runtime, p.item) }
     }
     if (event.method === 'item/completed' && p.item?.type === 'agentMessage' && p.item.text) {
       if (!output) options.delta(p.item.text)
@@ -117,13 +127,20 @@ export async function runCodex(options) {
   })
 
   try {
-    await request('initialize', { clientInfo: { name: 'local-agent-workbench', version: '0.1.0' } })
+    await request('initialize', { clientInfo: { name: 'local-agent-workbench', version: '0.1.0' },
+      ...(options.fork && { capabilities: { experimentalApi: true } }) })
     send({ method: 'initialized' })
     const launchParams = { cwd: options.cwd, approvalPolicy: 'on-request', sandbox: options.mode === 'write' ? 'workspace-write' : 'read-only' }
-    const { thread } = options.session
+    const model=options.connection?.pinnedModel
+    if(model) launchParams.model=model
+    const { thread, model:selected } = options.fork
+      ? await request('thread/fork', { ...launchParams, threadId: options.fork.id, path: options.fork.path, excludeTurns: true })
+      : options.session
       ? await request('thread/resume', { ...launchParams, threadId: options.session, excludeTurns: true })
       : await request('thread/start', launchParams)
+    if (model && selected!==model) throw new ConnectionError('model','Codex 未确认指定模型，已停止派活。')
     threadId = thread.id
+    if (!threadId || threadId === options.fork?.id) throw Error('无法建立独立的 Codex 分支，已停止。')
     options.saveSession(threadId)
     const { turn } = await request('turn/start', { threadId, input: [{ type: 'text', text: options.prompt }] })
     turnId = turn.id
@@ -131,6 +148,7 @@ export async function runCodex(options) {
     if (stopping || result.status === 'interrupted') return { cancelled: true }
     if (result.status !== 'completed') throw new Error(result.error?.message || protocolFailure || `Codex 返回状态 ${result.status}`)
     const commands = [...runtime.commands.values()].slice(-12)
+    if (runtime.proof) return { output, edits:runtime.edits, ...runtime.proof }
     return { output, edits: runtime.edits, testEvidence: commands.length ? `执行记录\n${commands.join('\n\n')}` : '' }
   } finally {
     options.signal.removeEventListener('abort', abort)
@@ -154,11 +172,14 @@ async function runClaudeSession(options, testTool) {
     '--setting-sources', 'user', '--strict-mcp-config',
     '--permission-mode', options.mode === 'write' ? 'acceptEdits' : 'plan',
   ]
+  if (options.connection?.pinnedModel) args.push('--model',options.connection.pinnedModel)
   if (options.connectionCheck) args.push('--tools', '')
   else if (options.mode !== 'write') args.push('--disallowedTools', 'Bash', 'Edit', 'Write', 'NotebookEdit', 'Agent')
   if (testTool) args.push('--mcp-config', JSON.stringify(testTool.config), '--allowedTools', projectTestToolName)
-  if (options.session) args.push('--resume', options.session)
+  if (options.fork) args.push('--resume', options.fork.path, '--fork-session')
+  else if (options.session) args.push('--resume', options.session)
   const child = launch('claude', args, options)
+  options.onChild?.(child)
   let result, output = '', streamed = false, errorText = ''
   let connectionTimedOut = false
   const firstReply = options.connection?.claudeDir && setTimeout(() => {
@@ -173,7 +194,14 @@ async function runClaudeSession(options, testTool) {
   options.signal.addEventListener('abort', abort, { once: true })
   if (options.signal.aborted) abort()
   readJsonLines(child.stdout, event => {
-    if (event.type === 'system' && event.subtype === 'init' && event.session_id) options.saveSession(event.session_id)
+    if (event.type === 'system' && event.subtype === 'init' && event.session_id) {
+      if (event.session_id === options.fork?.id) {
+        errorText = '无法建立独立的 Claude Code 分支，已停止。'
+        child.kill()
+        return
+      }
+      options.saveSession(event.session_id)
+    }
     if (event.type === 'stream_event') {
       const frame = event.event
       if (frame?.type === 'message_start') clearTimeout(firstReply)

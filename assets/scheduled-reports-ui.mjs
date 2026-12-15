@@ -153,7 +153,7 @@ async function refresh(current) {
   } finally { current.loading = false }
 }
 
-export function openScheduledReports(project, api) {
+export function openScheduledReports(project, api, runId) {
   if (view?.project !== project) {
     view = { project, api }
     for (const id of ['report-form', 'report-doc-form', 'report-run-detail']) get(id).hidden = true
@@ -161,12 +161,31 @@ export function openScheduledReports(project, api) {
   }
   get('report-error').textContent = ''
   get('report-page-title').focus({ preventScroll: true })
+  if (runId != null) void showRun(view, runId, true)
   void refresh(view)
 }
 
 get('report-new').onclick = () => fillReport()
 get('report-cancel').onclick = () => { form.hidden = true; get('report-new').focus() }
 get('report-doc-add').onclick = () => fillDoc()
+get('report-doc-file').onchange=async event=>{
+  const current=view
+  const input=event.currentTarget
+  const file=input.files?.[0]
+  if(!file)return
+  input.value=''
+  try {
+    if(file.size>64000||!/\.(md|markdown|txt)$/i.test(file.name)) throw Error('请选择 16000 字符以内的 Markdown 或纯文本文件。')
+    const body=new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer())
+    if(view!==current)return
+    if(!body.trim()||body.includes('\0')||body.length>16000)throw Error('资料需为有效文本，最多 16000 字符。')
+    docField('body').value=body
+    if(!docField('title').value.trim()) docField('title').value=file.name.replace(/\.[^.]+$/,'').slice(0,120)
+    get('report-error').textContent=''
+  } catch(e) {
+    if(view===current)get('report-error').textContent=e instanceof TypeError?'请使用 UTF-8 文本。':e.message
+  }
+}
 get('report-doc-cancel').onclick = () => { docForm.hidden = true; get('report-doc-add').focus() }
 
 form.oninput = () => { view.dirty = true; get('report-save-status').textContent = ''; syncForm() }

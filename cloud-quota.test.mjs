@@ -68,17 +68,21 @@ test('retries a temporary Bailian timeout on the first quota read without retryi
       console.error('Request timed out.')
       process.exitCode = 5
     } else {
-      console.log(JSON.stringify({ per1MonthPercentage: 1, per1MonthResetTime: 1796572800000 }))
+      console.log(JSON.stringify({ accountId:'1000000005678', per1MonthPercentage: 1, per1MonthResetTime: 1796572800000 }))
     }
   `)
 
   for (const [mode, expectedAttempts] of [['temporary', '11'], ['persistent', '11'], ['auth', '1']]) {
     await writeFile(join(directory, 'mode'), mode)
     await rm(join(directory, 'attempts'), { force: true })
-    const [bailian] = await readCloudQuotaCards(directory, true)
+    const [bailian] = await readCloudQuotaCards(directory, { id:'cc-switch:sample', label:'百炼', model:'sample', auth:'private-key' })
+    assert.match(bailian.routeInfo,/账号关联未核实/)
+    assert.equal(bailian.agent,undefined)
+    assert.doesNotMatch(JSON.stringify(bailian),/private-key|1000000005678/)
     assert.equal(await readFile(join(directory, 'attempts'), 'utf8'), expectedAttempts, mode)
     if (mode === 'temporary') {
       assert.equal(bailian.message, '')
+      assert.match(bailian.identity,/尾号 5678/)
       assert.deepEqual(bailian.rows, [
         { label: '月度额度', usedPercent: 100, resetAt: '2026-12-06T16:00:00.000Z', value: '' },
       ])

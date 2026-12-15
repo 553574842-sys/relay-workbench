@@ -1,6 +1,36 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { connectionFailure, connectionFailureText } from './agent-connections.mjs'
+import { DatabaseSync } from 'node:sqlite'
+import { routeIssue, connectionFailure, connectionFailureText, connectionTimeline } from './agent-connections.mjs'
+
+test('newer real results take precedence only on the same route and preserve the original probe', t=>{
+  const db=new DatabaseSync(':memory:')
+  t.after(()=>db.close())
+  db.exec(`CREATE TABLE runs(id INTEGER PRIMARY KEY,agent TEXT,status TEXT,created TEXT);
+    CREATE TABLE run_connections(run INTEGER PRIMARY KEY,revision TEXT,error_code TEXT);
+    INSERT INTO runs VALUES (1,'claude','done','2026-12-15 14:00:00'),(2,'claude','failed','2026-12-15 14:01:00');
+    INSERT INTO run_connections VALUES(1,'same',NULL),(2,'other','rate');`)
+  const check={status:'failed',checked:'2026-11-29 10:00:00',code:'monthly_quota'}
+  const show=(rev,probe=check)=>connectionTimeline(db,'claude',rev,probe)
+  assert.equal(show('same').status,'recent')
+  assert.equal(show('same').verification.code,'monthly_quota')
+  assert.equal(show('other').status,'issue')
+  assert.equal(show('stale').latest,undefined)
+  assert.equal(show('same',{...check,checked:'2026-12-15 14:05:00'}).status,'failed')
+  db.exec("UPDATE run_connections SET error_code=NULL WHERE run=2")
+  assert.equal(show('other',null).status,'unverified')
+})
+
+test('relay preview reports component changes and never infers equality from labels or a legacy pin', () => {
+  const actual = { id:'native',revision:'new',parts:{ files:'a',env:'b', binary:'c' } }
+  const saved = { route:{ id:'native' }, revision:'old' }
+  const inspect = row => routeIssue('dsh','DSH',row,actual)
+  assert.match(inspect(saved).message,/不足以确定/)
+  assert.match(inspect({ ...saved,parts:{ files:'d',env:'b', binary:'e' } }).message,/启动程序、配置或凭据文件/)
+  assert.equal(inspect({ ...saved, revision:'new' }), null)
+  assert.ok(inspect(undefined))
+  assert.doesNotMatch(JSON.stringify(inspect(saved)),/old|new|native/)
+})
 
 const date = new Date('2026-11-26T00:00:00Z')
 const route = { label: '阿里云百炼 Token Plan' }

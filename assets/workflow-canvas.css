@@ -84,6 +84,14 @@ main:has(> #workflow-page:not([hidden])) > :is(#conversation, #git-review, #proj
 .canvas-inspector label:has(input[type=checkbox]) { display: flex; align-items: center; }
 .canvas-inspector textarea { width: 100%; min-height: 110px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); resize: vertical; }
 .canvas-inspector .actions { margin-top: 10px; }
+.canvas-inspector :is(input:not([type=checkbox]),select,textarea) { width: 100%; min-width: 0; }
+.canvas-inspector :is(small,p,pre) { overflow-wrap: anywhere; }
+.canvas-inspector pre { white-space: pre-wrap; max-height: 300px; overflow: auto; }
+.canvas-inspector textarea[data-field] { min-height: 72px; }
+#flow-publication label { display: grid; gap: 5px; min-width: 0; }
+#flow-publication input { width: 100%; min-width: 0; }
+#flow-publication .actions { margin-top: 14px; }
+#flow-publication pre,.flow-payload { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 260px; overflow: auto; }
 .canvas-handoff {
   display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 9px;
   margin: 0 0 11px; padding-bottom: 8px; border-bottom: var(--hairline) solid var(--line);

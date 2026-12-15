@@ -1,0 +1,467 @@
+import { test, after } from 'node:test'
+import assert from 'node:assert/strict'
+import { tmpdir } from 'node:os'
+import { rm } from 'node:fs/promises'
+import { renameSync, realpathSync } from 'node:fs'
+import { registerHooks } from 'node:module'
+import { join } from 'node:path'
+import { writeFileSync, readFileSync, mkdirSync, mkdtempSync, existsSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { setTimeout as delay } from 'node:timers/promises'
+import { createServer } from 'node:net'
+import { once } from 'node:events'
+const root=mkdtempSync(join(realpathSync(tmpdir()), 'relay-safety-'))
+const data=join(root,'data')
+const repo=join(root,'repo')
+mkdirSync(repo)
+function git(...args){return execFileSync('git',args,{cwd:repo,windowsHide:true,encoding:'utf8'}).trim()}
+git('init','-q')
+writeFileSync(join(repo,'demo.txt'),'start\n')
+writeFileSync(join(repo,'staged.txt'),'before\n')
+git('add','.')
+git('-c','user.name=Relay','-c','user.email=relay@example.test','commit','-qm','test')
+writeFileSync(join(repo,'staged.txt'),'mine\n')
+git('add','staged.txt')
+const index=git('diff','--cached')
+const socket=createServer()
+socket.listen(0,'127.0.0.1')
+await once(socket,'listening')
+const port=socket.address().port
+await new Promise(resolve=>socket.close(resolve))
+const url='http://127.0.0.1:'+port
+process.env.WORKBENCH_DATA=data
+process.env.WORKBENCH_PORT=String(port)
+for (const agent of ['CODEX','DSH','CLAUDE','AGY']) process.env['WORKBENCH_'+agent]=process.execPath
+const projectModule = file=>new URL(file,import.meta.url).href
+const {codexSuiteProof, ProjectTestFailure, testEvidence, testResult}=await import(projectModule('project-tests.mjs'))
+const agentImplementations=new Map([
+ [projectModule('agents.mjs'), "export const agents={codex:{label:'Codex'},claude:{label:'Claude'}};export const runCodex=opts=>globalThis.mock('codex',opts);export const runClaude=opts=>globalThis.mock('claude',opts)"],
+ [projectModule('acp.mjs'),"export const acpAgents={dsh:{label:'DSH'},antigravity:{label:'Antigravity'}}; export const runAcp=(name,opts)=>globalThis.mock(name,opts)"]])
+registerHooks({load(url,ctx,next){return agentImplementations.has(url)?{format:'module',shortCircuit:true,source:agentImplementations.get(url)}:next(url,ctx)}})
+let mode='first'
+const calls=[]
+let todoId, cited
+const complete=(id,step='done')=>({output:'ack\n<project-todos>'+JSON.stringify({add:[],complete:[{id,evidence:'Agent declared success'}],step})+'</project-todos>'})
+globalThis.mock=async (agent,opts)=>{
+  const original=opts.cwd===repo
+  calls.push({agent,mode,original,cwd:opts.cwd,prompt:opts.prompt,verifyTests:opts.verifyTests})
+  if(mode==='fault') throw Error('HTTP 503 service unavailable')
+  if(mode==='probe')return {output:'WORKBENCH_CONNECTION_OK'}
+  if(mode==='revision') {
+    const prior=opts.session
+    opts.saveSession('revision-'+calls.length)
+    return {output: (prior?'复用会话 ':'')+(opts.prompt.includes('保存 17 天')?'第十七天移入历史':'另一个独立结论')}
+  }
+  if(mode==='memory') return {output:'已核对\n<project-todos>'+JSON.stringify({usedMemory:[cited,999999]})+'</project-todos>'}
+  if(mode==='declared' || mode==='blocked') return complete(todoId,mode==='blocked'?'blocked':'done')
+  if(agent==='codex'){
+    if(!opts.cwd.startsWith(root))throw Error('Unexpected folder')
+    writeFileSync(join(opts.cwd,'demo.txt'),mode+'\n')
+    return {output:'changed'}
+  }
+  if(mode==='first' && agent==='dsh')throw new ProjectTestFailure('failure',{command:'npm test',exitCode:1,failedCases:['case 1'],log:'one fail'})
+  if(mode==='unknown'){
+    const proof=testResult('script completed',agent,'completed',0)
+    return {output:'done',testEvidence:testEvidence(agent,'npm.cmd test',proof,undefined),testsVerified:Boolean(proof.counts)}
+  }
+  if(mode==='both')throw new ProjectTestFailure('failure',{command:'npm test',exitCode:1,failedCases:[agent+' case'],log:agent+' failure log'})
+  if(mode==='parallel'){
+    if(agent==='dsh')throw new ProjectTestFailure('failure',{command:'npm test',exitCode:1,failedCases:['case 1'],log:'one fail'})
+    if(agent==='antigravity'){
+      await once(opts.signal,'abort')
+      return {cancelled:true}
+    }
+  }
+  const review={vote:mode==='disputed'&&agent==='dsh'?'revise':'approve',reason:'已独立审阅 '+agent}
+  return {output:'ok\n<project-todos>'+JSON.stringify({step:'done',handoff:{review}})+'</project-todos>',testsVerified:true,testEvidence:'one passed'}
+}
+const {server}=await import(projectModule('server.mjs'))
+if(!server.listening) await once(server,'listening')
+async function api(name,body){
+  const r=await fetch(url+'/api/'+name,body?{method:'POST',body:JSON.stringify(body),headers:{'x-workbench':'1',origin:url,'content-type':'application/json'}}:{})
+  const v=await r.json()
+  if(!r.ok) throw Error(JSON.stringify(v))
+  return v
+}
+const {id:project}=await api('projects',{cwd:repo})
+const state=()=>api('state?project='+project)
+const todos=async(action,params={})=>api('todo',{project,action,...params})
+const wait=async()=>{
+  for(let i=0;i<600;i++){
+    const s=await state()
+    if(!s.runs.some(x=>x.status==='running') && !s.relays.some(x=>x.status==='running'))return s
+    await delay(60)
+  }
+  throw Error('timeout')
+}
+
+const unchanged=()=>{
+  assert.equal(readFileSync(join(repo,'demo.txt'),'utf8').trim(),'start')
+  assert.equal(git('diff','--cached'),index)
+}
+const workflows=(action,params)=>api('workflows',{project,action,...params})
+const serial=await workflows('save',{name:'serial',mode:'write',human:true,isolated:true,
+  message:'@Codex 改代码 → @DSH 审查 → @Antigravity 验证'})
+const run=async(id=serial[0].id)=>{
+  await workflows('run',{id})
+  return wait()
+}
+const preview=id=>todos('preview-resume',{id})
+const resume=async id=>{
+  const p=await preview(id)
+  assert.notEqual(p.target,repo)
+  await todos('resume',{id,mode:'write',source:p.source,token:p.token})
+  return wait()
+}
+const decision=async(id,accept)=>{
+  const review=await api('relay/review',{project,id})
+  await api('relay/decision',{project,id,accept,token:review.token})
+}
+
+const makeNode=(id,agent)=>({id,agent,mode:id==='writer'?'write':'review',x:200,y:100,pass:id==='writer'?null:'end',fail:null,task:'test'})
+const saved=await api('workflows',{project,action:'save',name:'parallel',mode:'write',human:true,isolated:true,
+  canvas:{parallel:['test1','test2'],entry:'writer',nodes:[makeNode('writer','codex'),makeNode('test1','dsh'),makeNode('test2','antigravity')],start:{x:20,y:30},end:{x:820,y:30}}})
+
+const parallel=saved.find(t=>t.name==='parallel').id
+after(async()=>{
+  await new Promise(resolve=>server.close(resolve))
+  assert.equal(realpathSync(root),root)
+  await rm(root,{recursive:true,force:true,maxRetries:5})
+})
+
+test('Codex only accepts a full runtime suite, never partial output or another project',()=>{
+  const item={command:'node --test',exitCode:0,aggregatedOutput:'# tests 2\n# suites 0\n# pass 2\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0'}
+  assert.ok(codexSuiteProof(repo,item).testsVerified)
+  assert.equal(codexSuiteProof(repo,{...item,command:'node --test single.test.js'}),undefined)
+  assert.equal(codexSuiteProof(repo,{...item,cwd:root}),undefined)
+  assert.throws(()=>codexSuiteProof(repo,{...item,aggregatedOutput:'all good'}),/统计/)
+})
+
+for(const limit of [0,2])test('isolated resume preserves workspace, staged changes and confirmation, limit '+limit,async()=>{
+  mode='first'
+  await api('settings',{reworkLimit:limit})
+  const failed=await run()
+  assert.equal(failed.relays.at(-1).attempt,limit)
+  const todo=failed.todos.find(t=>t.relay_failure)
+  const p=await preview(todo.id)
+  assert.equal(p.isolated,true)
+  assert.equal(p.target,calls.at(-1).cwd)
+  await api('settings',{reworkLimit:1})
+  assert.equal((await preview(todo.id)).reworkLimit,limit)
+  await assert.rejects(todos('resume',{id:todo.id,source:p.source,mode:'write'}),/核对写入位置/)
+  renameSync(p.target,p.target+'-moved')
+  try { await assert.rejects(preview(todo.id),/独立工作区缺失/) }
+  finally { renameSync(p.target+'-moved',p.target) }
+  mode='resume'
+  const resumed=await resume(todo.id)
+  assert.equal(resumed.relays.at(-1).status,'waiting')
+  assert.equal(resumed.todos.find(t=>t.id===todo.id).state,'open')
+  assert.ok(calls.slice(-3).every(c=>c.cwd===p.target))
+  await assert.rejects(preview(todo.id),/先处理/)
+  unchanged()
+  await decision(resumed.relays.at(-1).id,false)
+  unchanged()
+})
+
+test('unverified claims, blocked steps, deleted tasks and missing counts',async()=>{
+  for(const title of ['验收前运行完整测试','确认交付']){
+    await todos('add',{title})
+    todoId=(await state()).todos.find(t=>t.title===title).id
+    mode=title==='确认交付'?'blocked':'declared'
+    await api('run',{project,mode:'review',message:'@Codex 核对待办 #'+todoId+(mode==='blocked'?' → @Claude 审查':'')})
+    const s=await wait()
+    assert.equal(s.runs.at(-1).status,'failed')
+    assert.equal(s.todos.find(t=>t.id===todoId).state,'open')
+    await todos('delete',{id:todoId})
+    await todos('add',{title})
+    assert.equal((await state()).todos.filter(t=>t.title===title).length,1)
+    await assert.rejects(todos('add',{title}),/同名待办/)
+  }
+  mode='unknown'
+  const s=await run()
+  const relay=s.relays.at(-1)
+  assert.equal(relay.status,'paused')
+  assert.equal(relay.resume.blocked.code,'missing_proof')
+  mode='resume'
+  const p=await api('relay/resume-preview',{project,id:relay.id})
+  await api('relay/resume',{project,id:relay.id,token:p.token,confirmWrite:true})
+  assert.equal((await wait()).relays.at(-1).status,'waiting')
+  unchanged()
+})
+for(const scope of ['all','node'])test('stop after first parallel failure: '+scope,async()=>{
+  mode='parallel'
+  await api('settings',{reworkLimit:1})
+  const n=calls.length
+  await workflows('run',{id:parallel})
+  for(let i=0;i<400;i++){
+    const s=await state()
+    const step=s.relays.at(-1).steps
+    if(step[1].status==='failed' && step[2].status==='running'){
+      await api('stop',{project,id:step[2].run,scope})
+      break
+    }
+    await delay(60)
+  }
+  const s=await wait()
+  assert.equal(s.relays.at(-1).status,scope==='all'?'interrupted':'paused')
+  assert.equal(calls.length,n+3)
+  unchanged()
+})
+
+test('batched review forks one snapshot, retires the old decision and requires two new test runs',async()=>{
+  mode='before-notes'
+  const original=(await run(parallel)).relays.at(-1)
+  const id=original.id
+  const review=await api('relay/review',{project,id})
+  const file=await api('relay/review',{project,id,file:0,token:review.token,pageAt:0})
+  const notes=Object.entries(file.anchors).map(([row,anchor])=>({file:0,row:Number(row),text:anchor.removed?'意见一':'意见二'}))
+  assert.equal(notes.length,2)
+  const revise=opts=>api('relay/revise',{project,id,token:review.token,notes,...opts})
+  const n=calls.length
+  await assert.rejects(revise({token:'stale'}),/快照/)
+  await assert.rejects(revise({project:999999}))
+  await assert.rejects(revise({notes:[...notes,{file:0,row:0,text:'invalid'}]}),/代码行/)
+  const path=join(review.directory,'demo.txt')
+  writeFileSync(path,'unexpected\n')
+  await assert.rejects(revise({}),/快照不一致/)
+  writeFileSync(path,'before-notes\n')
+  assert.equal(calls.length,n)
+  mode='after-notes'
+  const {batch}=await revise({})
+  await assert.rejects(revise({}))
+  const revised=(await wait()).relays.at(-1)
+  assert.equal(revised.id,batch)
+  assert.equal(revised.status,'waiting')
+  const rerun=calls.slice(n)
+  assert.deepEqual(rerun.map(r=>r.agent),['codex','dsh','antigravity'])
+  assert.ok(rerun.slice(1).every(r=>r.verifyTests))
+  assert.match(rerun[0].prompt,/意见一.*\n.*意见二/)
+  assert.equal(new Set(rerun.map(r=>r.cwd)).size,3)
+  assert.ok(rerun.every(r=>!r.original && r.cwd!==review.directory))
+  const previous=await api('relay/review',{project,id})
+  assert.equal(previous.revision.child,batch)
+  assert.equal(previous.canRevise,false)
+  await assert.rejects(revise({}),/等待确认/)
+  await assert.rejects(decision(id,true),/已处理/)
+  await assert.rejects(api('relay/decision',{project,id:batch,accept:true,token:review.token}),/先打开/)
+  const latest=await api('relay/review',{project,id:batch})
+  assert.equal(latest.feedback.parent,id)
+  assert.equal(latest.feedback.tree,review.parallelTree)
+  assert.notEqual(latest.parallelTree,review.parallelTree)
+  assert.equal(latest.runs.filter(r=>r.workspace?.tree===latest.parallelTree && r.tests==='passed').length,2)
+  assert.equal(readFileSync(path,'utf8').trim(),'before-notes')
+  unchanged()
+})
+
+test('parallel exhaustion, merged evidence, copy before and after application',async()=>{
+  mode='both'
+  await api('settings',{reworkLimit:1})
+  const failed=await run(parallel)
+  assert.equal(failed.relays.at(-1).status,'failed')
+  assert.equal(failed.relays.at(-1).attempt,1)
+  const merged=s=>s.todos.filter(t=>t.title.includes('DSH 和 Antigravity'))
+  assert.equal(merged(await state()).length,1)
+  const todo=merged(failed)[0]
+  mode='resume'
+  const resumed=await resume(todo.id)
+  assert.match(calls.at(-3).prompt,/dsh failure log/)
+  assert.match(calls.at(-3).prompt,/antigravity failure log/)
+  const waiting=resumed.relays.at(-1)
+  assert.equal(waiting.status,'waiting')
+  const dirs=new Set(calls.slice(-3).map(r=>r.cwd))
+  assert.equal(dirs.size,3)
+  const copy=async relay=>{
+    const template=await workflows('copy',{id:relay.id})
+    assert.equal(template.isolated,true)
+    assert.equal(template.human,true)
+    assert.equal(template.parallel,true)
+    assert.equal(template.workspace,undefined)
+    assert.deepEqual(template.canvas.parallel,['test1','test2'])
+    const list=await workflows('save',{...template,name:'copy'})
+    const fresh=await run(list[0].id)
+    assert.equal(fresh.relays.at(-1).status,'waiting')
+    const review=await api('relay/review',{project,id:fresh.relays.at(-1).id})
+    assert.ok(review.parallelTree)
+    assert.equal(review.runs.filter(r=>r.workspace?.tree===review.parallelTree).length,2)
+    for(const r of calls.slice(-3)){
+      assert.ok(!dirs.has(r.cwd)&&!r.original)
+      dirs.add(r.cwd)
+    }
+  }
+  await copy(failed.relays.at(-1))
+  await copy(waiting)
+  unchanged()
+  const initial=await api('relay/review',{project,id:waiting.id})
+  const info=(action,extra)=>api('relay/review-tools',{project,id:waiting.id,token:initial.token,action,...extra})
+  assert.ok(initial.alternatives.some(x=>x.id!==waiting.id&&x.status==='waiting'))
+  assert.ok(initial.sources[0].some(r=>r.agent==='codex'&&r.basis==='snapshot'))
+  await assert.rejects(info('read',{project:999999,file:0,checked:true}))
+  await assert.rejects(info('read',{file:0,checked:true,token:'stale'}),/快照/)
+  await info('read',{file:0,checked:true})
+  assert.deepEqual((await api('relay/review',{project,id:waiting.id})).read,[0])
+  assert.deepEqual((await api('relay/review',{project,id:initial.alternatives[0].id})).read,[])
+  await assert.rejects(info('preview-undo'),/没有可撤销/)
+  await decision(waiting.id,true)
+  assert.equal(merged(await state())[0].state,'done')
+  assert.equal(readFileSync(join(repo,'demo.txt'),'utf8').trim(),'resume')
+  await copy(waiting)
+  const rows=await api('storage')
+  const eligible=rows.filter(r=>!r.reason)
+  assert.equal(eligible.length,2)
+  const protectedItem=rows.find(r=>r.reason==='等待确认')
+  await assert.rejects(api('storage',{...protectedItem,confirm:true}),/保护/)
+  const reviewer=eligible[0]
+  await api('storage',{...reviewer,confirm:true})
+  assert.ok(!(await api('storage')).some(r=>r.id===reviewer.id))
+  const recorded=readFileSync(join(repo,'demo.txt'))
+  const previewUndo=await info('preview-undo')
+  assert.ok(previewUndo.ticket)
+  await assert.rejects(info('undo',{ticket:'wrong'}),/撤销范围/)
+  writeFileSync(join(repo,'demo.txt'),'user')
+  await assert.rejects(info('undo',{ticket:previewUndo.ticket}),/已变化/)
+  assert.ok((await info('preview-undo')).blocked)
+  assert.equal(readFileSync(join(repo,'demo.txt'),'utf8'),'user')
+  writeFileSync(join(repo,'demo.txt'),recorded)
+  assert.equal((await info('undo',{ticket:(await info('preview-undo')).ticket})).exact,true)
+  assert.ok((await api('relay/review',{project,id:waiting.id})).application.undone)
+  await assert.rejects(info('preview-undo'),/没有可撤销/)
+  unchanged()
+  assert.equal(git('diff','--cached'),index)
+})
+
+test('pinned and omitted tasks, cross-agent memory provenance, conflicts and retirement',async()=>{
+  mode='memory'
+  const title='切换项目后保留草稿'
+  await todos('add',{title})
+  const oldest=(await state()).todos.find(t=>t.title===title)
+  await todos('pin',{id:oldest.id,pinned:true})
+  for(let i=0;i<55;i++) await todos('add',{title:'检查事项 '+i})
+  const ctx=async message=>JSON.parse((await api('preview',{project,message,mode:'review'})).context)
+  const entry=(await ctx('@Claude 继续推进当前项目')).find(row=>row.openTodos)
+  assert.ok(entry.openTodos.some(t=>t.id===oldest.id))
+  assert.equal(entry.omittedTodos,(await state()).todos.filter(t=>t.state==='open').length-50)
+  await todos('pin',{id:oldest.id,pinned:false})
+  assert.ok((await ctx('@Claude 继续待办 #'+oldest.id)).find(row=>row.openTodos).openTodos.some(t=>t.id===oldest.id))
+  const memory=(action,data)=>api('project-memory',{project,action,...data})
+  const create=async text=>(await memory('create',{text,sources:[{kind:'todo',id:oldest.id}]})).find(r=>r.text===text)
+  const first=await create('草稿备份保留 7 天')
+  cited=first.id
+  await memory('accept',{id:cited})
+  const conflict=await create('草稿备份保留 3 天')
+  assert.deepEqual(conflict.conflicts,[cited])
+  await memory('reject',{id:conflict.id})
+  for(const message of ['@Codex 草稿备份如何保留','@Claude 查阅草稿保留多久']){
+    await api('run',{project,message,mode:'review'})
+    const run=(await wait()).runs.at(-1)
+    assert.deepEqual(run.report.memoryUsage,{sent:[cited],reported:[cited]})
+    const hit=JSON.parse(run.context).find(row=>row.retrievedMemory).retrievedMemory.find(r=>r.kind==='memory')
+    assert.deepEqual(hit.sources,[{kind:'todo',id:oldest.id,status:'open',revision:0}])
+  }
+  const hits=async message=>(await ctx(message)).flatMap(row=>row.retrievedMemory||[]).filter(r=>r.kind==='memory')
+  assert.deepEqual(await hits('@Codex 彩虹独角兽'),[])
+  await todos('delete',{id:oldest.id})
+  assert.deepEqual(await hits('@Claude 草稿备份如何保留'),[])
+})
+
+test('source changes refresh agent sessions and filter paraphrases from recall, summaries and handoffs',async()=>{
+  mode='revision'
+  const cwd=join(root,'versions')
+  mkdirSync(cwd)
+  const {id:project}=await api('projects',{cwd})
+  const read=()=>api('state?project='+project)
+  const todo=(action,data)=>api('todo',{project,action,...data})
+  const memo=(action,data)=>api('project-memory',{project,action,...data})
+  const message='@Codex 草稿备份多久自动归档'
+  const preview=(extra={})=>api('preview',{project,message,mode:'review',...extra})
+  const run=async(text=message)=>{
+    const {id}=await api('run',{project,message:text,mode:'review'})
+    for(let i=0;i<100;i++){
+      const row=(await read()).runs.find(r=>r.id===id)
+      if(row?.status==='done') return row
+      await delay(30)
+    }
+    throw Error('test run failed')
+  }
+  await todo('add',{title:'确认归档天数'})
+  const {id}= (await read()).todos[0]
+  const [entry]=await memo('create',{text:'草稿备份保存 17 天后自动归档',sources:[{kind:'todo',id}]})
+  await memo('accept',{id:entry.id})
+  await run('@Claude 柑橘颜色')
+  const first=await run()
+  assert.match(first.output,/第十七天/)
+  assert.match((await run()).output,/复用会话/)
+  await api('history',{project,action:'summarize'})
+  await todo('complete',{id})
+  const closed=await run()
+  assert.doesNotMatch(closed.output,/复用会话/)
+  const parts=JSON.parse(closed.context)
+  assert.deepEqual(parts.flatMap(x=>x.retrievedMemory||[]).find(x=>x.kind==='memory').sources,
+    [{kind:'todo',id,status:'done',revision:1}])
+  assert.doesNotMatch(closed.context,/第十七天/)
+  assert.match(closed.context,/另一个独立结论/)
+  const [newer]=await memo('revise',{id:entry.id,text:'草稿备份保存 23 天后自动归档'})
+  await memo('accept',{id:newer.id})
+  const changed=await preview()
+  assert.match(changed.context,/23 天/)
+  assert.doesNotMatch(changed.context,/17 天|第十七天/)
+  const handoff=await preview({handoff:first.id})
+  assert.ok(handoff.report?.summary)
+  assert.doesNotMatch(JSON.stringify(handoff),/17 天|第十七天/)
+  const exact=await preview({message:'@Claude 查看运行 #'+closed.id})
+  assert.match(exact.context,/retrievalNotices/)
+  assert.doesNotMatch(exact.context,/第十七天/)
+  await todo('reopen',{id})
+  const reopened=JSON.parse((await preview()).context).flatMap(x=>x.retrievedMemory||[]).find(x=>x.kind==='memory')
+  assert.deepEqual(reopened.sources,[{kind:'todo',id,status:'open',revision:2}])
+  await todo('delete',{id})
+  assert.doesNotMatch((await preview()).context,/17 天|23 天|第十七天/)
+  assert.match((await api('history?project='+project)).summaries[0].summary,/第十七天/)
+  assert.match((await read()).runs.find(r=>r.id===first.id).output,/第十七天/)
+})
+
+test('review disagreement needs a separate decision scoped to the final Git snapshot',async()=>{
+  mode='disputed'
+  const result=(await run(parallel)).relays.at(-1)
+  assert.equal(result.status,'waiting')
+  const id=result.id
+  const before=readFileSync(join(repo,'demo.txt'),'utf8')
+  const review=await api('relay/review',{project,id})
+  assert.match(review.arbitration.title,/不一致/)
+  assert.equal(review.runs.filter(r=>r.tests==='passed').length,2)
+  await assert.rejects(decision(id,true),/意见不一致/)
+  const args={project,id,token:review.token,snapshot:review.arbitration.snapshot,note:'isolated test only',confirm:true}
+  await assert.rejects(api('relay/resolve',{...args,snapshot:'stale'}),/已变化/)
+  await assert.rejects(api('relay/resolve',{...args,note:' '}),/理由/)
+  await api('relay/resolve',args)
+  await assert.rejects(api('relay/resolve',args),/已变化/)
+  assert.equal((await api('relay/review',{project,id})).arbitration.resolution.note,args.note)
+  assert.equal((await state()).relays.at(-1).status,'waiting')
+  assert.equal(readFileSync(join(repo,'demo.txt'),'utf8'),before)
+})
+
+test('three provider failures stop new requests and recovery requires a successful explicit probe',async()=>{
+  mode='fault'
+  const start=calls.length
+  const send=async()=>{
+    await api('run',{project,message:'@Codex 只读检查连接',mode:'review'})
+    return (await wait()).runs.at(-1)
+  }
+  for(let i=0;i<3;i++)assert.equal((await send()).status,'failed')
+  assert.match((await send()).error,/暂停后续请求/)
+  assert.equal(calls.length-start,3)
+  const sibling=join(root,'other-repo')
+  mkdirSync(sibling)
+  const {id:other}=await api('projects',{cwd:sibling})
+  await api('run',{project:other,message:'@Codex 检查另一个项目',mode:'review'})
+  const row=(await api('state?project='+other)).runs.at(-1)
+  assert.match(row.error,/暂停后续请求/)
+  assert.equal(calls.length-start,3)
+  const probe=async()=>(await api('agents/verify',{agent:'codex',project})).find(row=>row.agent==='codex')
+  assert.equal((await probe()).connection.paused,true)
+  assert.match((await send()).error,/暂停后续请求/)
+  assert.equal(calls.length-start,4)
+  mode='probe'
+  assert.equal((await probe()).connection.status,'verified')
+  assert.equal((await send()).status,'done')
+  assert.equal(calls.length-start,6)
+})

@@ -27,7 +27,10 @@ export async function prepareIsolatedNpmTests(cwd, signal, progress) {
   }
 }
 
-export function projectTests(cwd, agent) {
+export function projectTests(cwd, agent, suite='auto') {
+  if(suite==='node') return {command:nativeSuite,framework:'node'}
+  if(Object.hasOwn(frameworkCommands,suite)) return {command:frameworkCommands[suite],framework:suite}
+  if(suite!=='auto') throw Error('不支持这个测试入口。')
   const path = join(cwd, 'package.json')
   let pkg = {}
   if (existsSync(path)) {
@@ -112,6 +115,24 @@ export class ProjectTestFailure extends Error {
 
 export class MissingProjectTestEvidence extends Error {}
 
+// Only accept the project's complete command. A matching phrase in shell output
+// or a filtered command (such as npm test -- file.test.js) is insufficient.
+export function codexSuiteProof(cwd, item, started) {
+  if (!Number.isInteger(item.exitCode) || (item.cwd ?? started?.cwd ?? cwd) !== cwd) return
+  const raw = String(item.command ?? started?.command ?? '').trim()
+  const wrapped = /^(?:"[^"]*\\(?:pwsh|powershell)\.exe"|(?:pwsh|powershell)(?:\.exe)?)\s+(?:-NoProfile\s+)?-Command\s+(["'])([^"'\r\n]+)\1$/i.exec(raw)
+  const command = wrapped?.[2] ?? raw
+  const plan = projectTests(cwd, 'codex')
+  const full = new Set([plan.command,plan.fallback].filter(Boolean))
+  if (plan.command === 'npm.cmd test') full.add('npm test')
+  if (plan.command === nativeSuite) full.add('node --test')
+  if (!full.has(command)) return
+  const result = testResult(String(item.aggregatedOutput ?? ''), 'codex', item.status, item.exitCode)
+  const evidence = testEvidence('Codex', command, result, plan.framework)
+  return { testEvidence: evidence, testsVerified: Boolean(result.counts),
+    testExecution: {command, exitCode:item.exitCode, log:result.log} }
+}
+
 export function recordedTest(report, tests, failure) {
   const execution = failure || report?.testExecution
   if (execution) {
@@ -131,7 +152,7 @@ export function testEvidence(label, command, result, framework) {
     throw new Error(message)
   }
   if (!result.counts) {
-    if (framework) throw new Error(`${label} 的测试命令已退出，但没有返回可核验的测试统计。`)
+    if (framework) throw new MissingProjectTestEvidence(`${label} 的测试命令已退出，但没有返回可核验的测试统计。`)
     return `实际测试命令：${command}\n退出码 0 · 测试数量未核验`
   }
   const [total, passed, failed, cancelled, skipped, todo] = result.counts

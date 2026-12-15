@@ -1,7 +1,8 @@
-const names = { codex: 'Codex', claude: 'Claude Code', dsh: 'DSH', antigravity: 'Antigravity', grokbot: 'Grok Bot' }
-const testers = new Set(['dsh', 'antigravity'])
+const names = { codex: 'Codex', claude: 'Claude Code', dsh: 'DSH', antigravity: 'Antigravity', grokbot: 'Grok Bot', localtest:'独立测试' }
+const testNames={auto:'自动识别',node:'Node.js',jest:'Jest',vitest:'Vitest'}
+const testers = new Set(['dsh', 'antigravity','localtest'])
 const runStatuses = { running: '运行中', done: '已完成', failed: '失败', interrupted: '已中断',
-  paused: '已暂停', waiting: '等你确认', confirmed: '已确认', rejected: '未通过' }
+  paused: '已暂停', waiting: '等你确认', confirmed: '已确认', rejected: '未通过', revised: '已交回返工' }
 const $ = id => document.getElementById(id)
 const page = $('workflow-page')
 const canvas = $('workflow-canvas')
@@ -40,9 +41,11 @@ function defaultGraph(template) {
     const pass = route ? route.pass : index + 1 < steps.length ? index + 1 : null
     return {
       id: 'step-' + index, agent: step.agent, task: step.task, mode: route?.mode || step.mode,
+      ...(step.suite && {suite:step.suite}),
+      ...(step.op && {op:step.op}), ...(step.bind && {bind:step.bind}),
       ...agentPosition(index),
       pass: pass === null ? 'end' : 'step-' + pass,
-      fail: route?.fail == null ? null : 'step-' + route.fail,
+      fail: route?.fail == null ? step.op==='condition'?'end':null : 'step-' + route.fail,
     }
   })
   if (template.parallel) {
@@ -52,7 +55,7 @@ function defaultGraph(template) {
     return { entry: nodes[0].id, start: { x: 18, y: 144 }, end: { x: 667, y: 144 },
       nodes, parallel: [nodes[1].id, nodes[2].id] }
   }
-  return { entry: nodes[0].id, start: { x: 25, y: 65 }, end: { x: nodes.length === 2 ? 651 : 881, y: 65 }, nodes }
+  return { entry: nodes[0].id, start: { x: 25, y: 65 }, end: { x: nodes.length === 1 ? 413 : nodes.length === 2 ? 651 : 881, y: 65 }, nodes }
 }
 
 let session
@@ -74,7 +77,7 @@ function point(id) {
 }
 
 function freeAgentPosition(index) {
-  const preferred = agentPosition(index)
+  const preferred = agentPosition(index%30)
   const boxes = Array.from(cards.children, card => ({
     x: card.offsetLeft, y: card.offsetTop, width: card.offsetWidth, height: card.offsetHeight,
     special: card.dataset.special === 'true',
@@ -133,7 +136,7 @@ function drawLines() {
 }
 
 function connect(target) {
-  if (!connecting || target === connecting.source || (target === 'end' && connecting.field !== 'pass')) return
+  if (!connecting || target === connecting.source || (target === 'end' && connecting.field !== 'pass' && point(connecting.source)?.op!=='condition')) return
   if (connecting.source === 'start') graph.entry = target
   else point(connecting.source)[connecting.field] = target
   connecting = null
@@ -179,7 +182,7 @@ function output(source, field, label) {
     port.onpointerup = next => {
       if (!port.dataset.dragged) return
       const target = document.elementFromPoint(next.clientX, next.clientY)?.closest('.canvas-card')?.dataset.node
-      if (!target || target === 'start' || target === source || (target === 'end' && field !== 'pass')) return
+      if (!target || target === 'start' || target === source || (target === 'end' && field !== 'pass' && point(source)?.op!=='condition')) return
       connecting = { source, field }
       selected = source
       connect(target)
@@ -234,7 +237,7 @@ function drawCards() {
     card.dataset.selected = String(selected === id)
     card.dataset.special = String(!node.agent)
     card.dataset.node = id
-    const title = button(id === 'start' ? '开始' : id === 'end' ? $('canvas-human').checked ? '人工确认' : '结束' : names[node.agent], null, 'canvas-node-title')
+    const title = button(id === 'start' ? '开始' : id === 'end' ? $('canvas-human').checked ? '人工确认' : '结束' : operations[node.op] || names[node.agent], null, 'canvas-node-title')
     if (runView) {
       if (id === 'end') title.textContent = runView.data.human ? '人工确认' : '结束'
       title.onclick = () => selectRunNode(id)
@@ -248,15 +251,16 @@ function drawCards() {
     if (id !== 'start') {
       const input = button(' ', () => connect(id), 'canvas-input')
       input.setAttribute('aria-label', '连接到 ' + title.textContent)
-      input.disabled = !connecting || connecting.source === id || (id === 'end' && (connecting.source === 'start' || connecting.field === 'fail'))
+      input.disabled = !connecting || connecting.source === id || (id === 'end' && (connecting.source === 'start' || connecting.field === 'fail' && point(connecting.source)?.op!=='condition'))
       if (!input.disabled) input.classList.add('available')
       card.append(input)
     }
     const ports = elem('div', '', 'canvas-ports')
     if (id === 'start') ports.append(output(id, 'entry', '下一步'))
     else if (id !== 'end') {
-      card.append(elem('p', node.task || '填写节点任务'))
-      ports.append(output(id, 'pass', '完成'))
+      card.append(elem('p', node.op ? node.bind || node.prompt || node.left || node.title || node.query || node.table || node.value || node.task : node.task || '填写节点任务'))
+      ports.append(output(id, 'pass', node.op==='condition'?'是':'完成'))
+      if(node.op==='condition') ports.append(output(id,'fail','否'))
       if (testers.has(node.agent) && !graph.parallel) ports.append(output(id, 'fail', '测试失败'))
     }
     card.append(ports)
@@ -308,10 +312,183 @@ function renderNodeHandoff(detail, node) {
     }
     if (from.length === 1) from.push('待连接上一棒')
   }
-  const output = node.mode === 'write' ? '改动文件、交接摘要'
+  const output = node.agent==='localtest' ? '测试命令、退出码、用例与日志' : node.mode === 'write' ? '改动文件、交接摘要'
     : testers.has(node.agent) ? '任务结果、测试命令和日志（执行测试时）' : '任务结论、交接摘要'
   detail.replaceChildren(elem('dt', '接收'), elem('dd', from.join(' · ')), elem('dt', '交出'), elem('dd', output))
 }
+
+function testPanel(node,record) {
+  const panel=elem('div',null,'canvas-evidence')
+  const owner=session
+  const source=record?.id
+  const suite=record?.localTest?.suite || node.suite || 'auto'
+  const status=elem('small','核对执行目录与测试入口…','muted')
+  const input={project:owner.project,suite,source}
+  const command=elem('code')
+  const note=elem('pre')
+  note.hidden=true
+  const start=button(source?'复用输入并单独重跑':'只试跑这个节点',async()=>{
+    start.disabled=true
+    try {
+      const {id,batch}=await owner.api('test-node',{...input,action:'run'})
+      status.textContent='运行 #'+id+' · 正在测试，离开后可在运行记录查看。'
+      while(panel.isConnected && session===owner) {
+        const evidence=await owner.api('relay/rounds?project='+owner.project+'&id='+batch)
+        if(evidence.status!=='running') {
+          const result=evidence.rounds[0]?.runs[0]
+          status.textContent='接力 #'+batch+' · 运行 #'+id+' · '+(runStatuses[evidence.status]||evidence.status)+
+            (result?.test?' · 退出码 '+result.test.exitCode:'')
+          note.textContent=[result?.error,result?.test?.log].filter(Boolean).join('\n')
+          note.hidden=!note.textContent
+          break
+        }
+        await new Promise(resolve=>setTimeout(resolve,750))
+      }
+    } catch(error) {status.textContent=error.message}
+    finally {start.disabled=false}
+  },'secondary')
+  start.id='test-node-start'
+  start.disabled=true
+  panel.append(command,status,start,note)
+  owner.api('test-node',{...input,action:'preview'}).then(preview=>{
+    if(session!==owner || !panel.isConnected) return
+    input.token=preview.token
+    command.textContent=[preview.command,...preview.scripts].join('\n')
+    command.style.whiteSpace='pre-wrap'
+    status.style.overflowWrap='anywhere'
+    status.textContent=(source?'复用 #'+source+' 的测试配置。':'')+'仅试跑当前项目文件，不执行上下游，测试脚本可能写入文件。\n'+preview.cwd
+    start.disabled=false
+  }).catch(error=>{status.textContent=error.message})
+  return panel
+}
+
+const dataNames={http:'HTTP 取数',sqlite:'SQLite 查询',knowledge:'查询知识库',report:'生成报告',webhook:'投递报告',plugin:'调用插件'}
+const operations={...dataNames,value:'设置变量',condition:'条件判断',repeat:'循环',batch:'批量处理',parallel:'并行汇总',child:'子工作流',approval:'人工审批'}
+const newLogic=(op,options={})=>({
+  agent:'flow',mode:'review',op,task:operations[op],fail:null,
+  ...({
+    http:{url:''},sqlite:{file:'',table:'',limit:20},knowledge:{query:''},
+    report:{title:'项目报告',value:'{{last}}',query:''},webhook:{url:'',value:'{{last}}'},plugin:{url:'',value:'{{last}}'},
+    value:{value:'{{last}}'},condition:{left:'{{last}}',operator:'notempty',right:'',fail:'end'},
+    batch:{value:'{{last}}',expression:'{{item}}',concurrency:1},
+    repeat:{value:'{{last}}',expression:'{{item}}',until:'',operator:'eq',right:'',count:3},
+    approval:{prompt:'请核对上一步结果'},parallel:{value:'{{last}}',children:[0,0]},child:{value:'{{last}}'},
+  }[op]),...options,
+})
+function sampleFlow() {
+  const nodes=[
+    newLogic('value',{value:'{{input.names}}',bind:'名单'}),
+    newLogic('batch',{value:'{{名单.output}}',expression:'已核对 {{item}}',bind:'清单'}),
+    newLogic('condition',{left:'{{清单.output.length}}',operator:'gt',right:'0'}),
+    newLogic('approval',{prompt:'确认以下结果？ {{清单.output}}'}),
+  ].map((node,i)=>({...node,id:'n'+i,x:180+i*220,y:65,pass:i===3?'end':'n'+(i+1)}))
+  return {name:'批量核对示例',canvas:{entry:'n0',start:{x:18,y:65},end:{x:1060,y:65},nodes,inputs:{names:['文件 A','文件 B']}}}
+}
+function flowInput() {
+  inspector.append(elem('h3','开始节点'))
+  const box=elem('textarea')
+  box.id='flow-input'
+  box.placeholder='{"name":"Relay"}'
+  box.value=inputDraft
+  box.oninput=()=>{inputDraft=box.value;change()}
+  inspector.append(label('默认输入 · JSON 对象',box),elem('small','例如在下一节点使用 {{input.name}}。留空可取消输入。'))
+}
+function fieldPanel(node) {
+  const {op}=node
+  function field(key,title,type='text',choices) {
+    const box=elem(choices?'select':type==='multi'?'textarea':'input')
+    if(choices) for(const [value,display] of choices) box.add(new Option(display,value))
+    else if(type!=='multi') box.type=type
+    if(type==='number') {box.min=1;box.max=key==='count'?32:4}
+    box.dataset.field=key
+    box.value=node[key]??''
+    box[choices?'onchange':'oninput']=()=>{
+      node[key]=type==='number'?Number(box.value):box.value
+      change()
+      if(choices) drawInspector()
+      drawCards()
+    }
+    inspector.append(label(title,box))
+    return box
+  }
+  function compare() {
+    field('operator','比较方式','text',[['eq','等于'],['ne','不等于'],['contains','包含'],['gt','大于'],['gte','大于等于'],['lt','小于'],['lte','小于等于'],['empty','为空'],['notempty','不为空']])
+    if(!['empty','notempty'].includes(node.operator)) field('right','比较值')
+  }
+  const templates=session.items.filter(item=>item.id!==session.id).map(item=>[item.id,item.name])
+  if(op) {
+    inspector.append(elem('h3',operations[op]))
+    if(dataNames[op]) {
+      if(['http','plugin','webhook'].includes(op)) {
+        field('url',op==='http'?'取数地址 · GET':'接收地址 · POST').placeholder='https://'
+        field('token','可选 · 密钥环境变量名').placeholder='RELAY_FLOW_…'
+        inspector.append(elem('small','仅 HTTPS 或本机 HTTP。地址固定，请勿把密钥写入地址。'))
+        if(op!=='http') {
+          field('value','发送内容 · JSON 或变量','multi')
+          inspector.append(elem('small',op==='plugin'?'需批准后才发送。插件需返回 JSON 或 HTTP 204。':'先核对地址及内容，批准后才发送。输出为接收状态和投递编号。'))
+        }
+      }
+      if(op==='sqlite') {
+        field('file','项目内数据库').placeholder='data/demo.sqlite'
+        field('table','表名')
+        field('column','筛选列 · 可选')
+        field('value','等于 · 支持变量')
+        field('limit','最多行数 · 1 到 100','number').max=100
+        inspector.append(elem('small','只读查询。筛选列留空时读取表的前几行。'))
+      }
+      if(op==='report') {
+        field('title','报告标题')
+        field('value','报告数据','multi')
+        field('query','附加知识库引用 · 可选')
+        inspector.append(elem('small','输出包含 report 正文和 sources 来源，可交给投递节点。'))
+      }
+      if(op==='knowledge') {
+        field('query','检索词 · 支持变量')
+        inspector.append(elem('small','从本项目「定时报告 → 项目知识库」查找，返回最多六条原文片段和资料编号。'))
+      }
+    } else if(op==='approval') {
+      field('prompt','审批说明','multi')
+      inspector.append(elem('small','运行到此处会等待你的决定。拒绝后终止流程。'))
+    } else if(op==='condition') {
+      field('left','判断值')
+      compare()
+      inspector.append(elem('small','请分别连接「是」和「否」两个出口。'))
+    } else {
+      field('value',({repeat:'初始值',batch:'输入数组',parallel:'各分支共用输入'})[op]||'输入值 · 文本、变量或 JSON','multi')
+      if(['repeat','batch','child'].includes(op)) {
+        field('child','子工作流','number',[[0,op==='child'?'选择本项目模板':'直接填写处理内容'],...templates])
+        if(!node.child && op!=='child') field('expression','处理内容 · {{item}} 为当前项')
+        if(op!=='child') inspector.append(elem('small','{{index}} 从 0 开始。输出按顺序组成数组。'))
+        if(op==='batch') field('concurrency','并发数 · 1 到 4','number')
+        if(op==='repeat') {
+          field('count','最多循环次数 · 1 到 32','number')
+          field('until','提前结束条件 · 留空只按次数执行').placeholder='{{result}}'
+          compare()
+          inspector.append(elem('small','每轮结果作为下轮输入，可用 {{result}} 判断本轮是否结束。'))
+        }
+      }
+      if(op==='parallel') {
+        node.children.forEach((child,i)=>{
+          const box=elem('select')
+          for(const [id,title] of [[0,'选择本项目模板'],...templates]) box.add(new Option(title,id))
+          box.value=child
+          box.onchange=()=>{node.children[i]=Number(box.value);change()}
+          inspector.append(label('分支 '+(i+1),box))
+        })
+        const controls=elem('div','','actions')
+        if(node.children.length<8)controls.append(button('添加分支',()=>{node.children.push(0);change();drawInspector()}))
+        if(node.children.length>2)controls.append(button('移除末支',()=>{node.children.pop();change();drawInspector()}))
+        inspector.append(controls,elem('small','最多同时运行 4 个只读分支，按选择顺序汇总。'))
+      }
+      if(op==='parallel'||node.child) inspector.append(elem('small','子流程用 {{input}} 取值。运行时固定所选模板，后续修改不影响本次运行。'))
+    }
+  }
+  field('bind','保存结果为 · 可选').placeholder='例如 检查'
+  inspector.append(elem('small','{{last}} 为上一步输出，{{检查.output}} 为指定结果。'+(testers.has(node.agent)?'测试还可用 {{检查.exitCode}}。':'')))
+  const refs=graph.nodes.filter(n=>n.bind&&n.id!==node.id)
+  if(refs.length) inspector.append(elem('p','引用已执行节点 · '+refs.map(n=>'{{'+n.bind+'.output}}').join('、'),'muted'))
+}
+let inputDraft=''
 
 function drawInspector() {
   inspector.replaceChildren()
@@ -350,10 +527,12 @@ function drawInspector() {
     if (graph.parallel) inspector.append(elem('small', '两边各自测试同一 Git 快照，全部通过后才进入人工确认。'))
     return
   }
+  if(selected==='start'&&!graph.parallel) {flowInput();return}
   if (!node?.agent) {
     if (!connecting) inspector.append(elem('h3', '工作流节点'), elem('p', '拖动节点调整位置，点击节点设置任务。', 'muted'))
     return
   }
+  if(node.op) { fieldPanel(node); nodeActions(node); return }
   const handoff = elem('dl', '', 'canvas-handoff')
   renderNodeHandoff(handoff, node)
   inspector.append(elem('h3', names[node.agent]), handoff)
@@ -366,7 +545,9 @@ function drawInspector() {
   agent.value = node.agent
   agent.disabled = Boolean(graph.parallel)
   agent.onchange = () => {
+    if(node.agent==='localtest') { delete node.suite; node.task='' }
     node.agent = agent.value
+    if(node.agent==='localtest') Object.assign(node,{suite:'auto',mode:'review',task:'完整测试 · 自动识别'})
     if (node.agent === 'grokbot') node.mode = 'review'
     if (!testers.has(node.agent)) node.fail = null
     connecting = null
@@ -387,12 +568,28 @@ function drawInspector() {
     renderNodeHandoff(handoff, node)
     change()
   }
-  inspector.append(label('Agent', agent), label('任务', task), label('执行权限', mode))
+  if(node.agent==='localtest') {
+    const choice=elem('select')
+    choice.id='test-suite'
+    for(const [key,name] of Object.entries(testNames)) choice.add(new Option(name,key))
+    choice.value=node.suite || 'auto'
+    choice.onchange=()=>{
+      node.suite=choice.value
+      node.task='完整测试 · '+testNames[choice.value]
+      change()
+      draw()
+    }
+    inspector.append(label('节点类型',agent),label('测试入口',choice),testPanel(node))
+  } else inspector.append(label('Agent', agent), label('任务', task), label('执行权限', mode))
   if (graph.parallel) return
+  fieldPanel(node)
+  nodeActions(node)
+}
+function nodeActions(node) {
   const actions = elem('div', '', 'actions')
   for (const [field, text] of [['pass', '完成'], ['fail', '测试失败']]) {
     if (node[field]) {
-      actions.append(button('断开' + text + '连线', () => { node[field] = null; change(); draw() }))
+      actions.append(button('断开' + (node.op==='condition'?(field==='pass'?'是':'否'):text) + '连线', () => { node[field] = null; change(); draw() }))
     }
   }
   actions.append(button('删除节点', () => {
@@ -413,7 +610,7 @@ function draw() {
   drawCards()
   drawLines()
   drawInspector()
-  $('canvas-add').disabled = Boolean(runView || graph.parallel) || graph.nodes.length >= 8
+  $('canvas-add-flow').disabled = $('canvas-add-test').disabled = $('canvas-add').disabled = Boolean(runView || graph.parallel) || graph.nodes.length >= 32
 }
 
 const roundLabel = attempt => attempt === 0 ? '首轮' : '返工 ' + attempt
@@ -436,7 +633,7 @@ function runNodeStatus(id) {
   }
   const stage = graph.nodes.findIndex(node => node.id === id)
   const paused = pausedAt(stage)
-  if (paused) return ['已暂停' + (paused.stopped ? ' · #' + paused.stopped : ''), 'run-waiting']
+  if (paused) return [(paused.gate?'待审批':'已暂停') + (paused.stopped ? ' · #' + paused.stopped : ''), 'run-waiting']
   const run = runView.round.runs.findLast(item => item.stage === stage)
   if (!run) return ['本轮未执行', '']
   const label = run.tests === 'passed' ? '完整测试通过' : run.tests === 'failed' ? '测试失败' : runStatuses[run.status]
@@ -468,9 +665,20 @@ function drawRunInspector() {
   function show(record) {
     detail.replaceChildren()
     if (!record) { detail.append(elem('p', '本轮未执行此节点。', 'muted')); return }
-    detail.append(elem('p', '运行 #' + record.id + ' · ' + (record.mode === 'write' ? '允许修改' : '只读审查'), 'muted'))
+    detail.append(elem('p', '运行 #' + record.id + ' · ' + (record.agent==='flow' ? '流程节点' : record.agent==='localtest' ? '本机执行完整测试' : record.mode === 'write' ? '允许修改' : '只读审查'), 'muted'))
     if (record.error && !(paused?.blocked && paused.stopped === record.id)) detail.append(elem('p', record.error, 'error'))
-    if (record.status === 'failed' && !paused) {
+    if(record.browser)detail.append(session.browserEvidence(record.id,record.browser))
+    if(record.flowNode) {
+      const flow=record.flowNode
+      detail.append(elem('strong',flow.label+(flow.bind?' · '+flow.bind:'')),elem('p',flow.key,'muted'))
+      if(flow.decision) detail.append(elem('p',flow.decision))
+      if(flow.iterations) detail.append(elem('p','循环 '+flow.iterations+' 次'))
+      if(flow.output!==undefined) {
+        detail.append(elem('strong',flow.op==='approval'?'审批输入':'输出'),elem('pre',JSON.stringify(flow.output,null,2)))
+        return
+      }
+    }
+    if (record.status === 'failed' && record.agent!=='flow' && !record.browser && !paused && !record.localTest) {
       const actions = elem('div', null, 'actions')
       actions.append(button('查看 Agent 设置', () => session.onAgentSettings(record.agent), 'secondary'))
       detail.append(actions)
@@ -496,15 +704,22 @@ function drawRunInspector() {
     task.append(elem('summary', '查看本轮任务'), elem('pre', record.task))
     body.append(task)
     detail.append(body)
+    if(record.localTest) {
+      const {counts,failedCases,source}=record.localTest
+      if(source) body.append(elem('p','复用运行 #'+source+' 的测试输入','muted'))
+      if(counts) body.append(elem('p',counts[0]+' 项 · '+counts[1]+' 通过 · '+counts[2]+' 失败 · '+counts[4]+' 跳过'))
+      if(failedCases?.length) body.append(elem('pre',failedCases.join('\n')))
+      detail.append(testPanel(node,record))
+    }
   }
-  inspector.append(elem('h3', names[node.agent]))
+  inspector.append(elem('h3', operations[node.op] || names[node.agent]))
   if (paused) {
     const { data } = runView
     inspector.append(session.relayPausePanel(data, () => loadRun(data.id, selected)))
   }
   if (records.length > 1) {
     const picker = elem('select')
-    picker.append(...records.map(record => new Option('运行 #' + record.id + ' · ' + (runStatuses[record.status] || record.status), record.id)))
+    picker.append(...records.map(record => new Option('运行 #' + record.id + ' · '+(record.flowNode?.label||names[record.agent]||'').slice(0,24)+' · ' + (runStatuses[record.status] || record.status), record.id)))
     picker.value = records.at(-1).id
     picker.onchange = () => show(records.find(record => record.id === Number(picker.value)))
     inspector.append(label('同轮运行记录', picker))
@@ -535,7 +750,7 @@ function setViewMode(running) {
   for (const id of ['canvas-result', 'canvas-save', 'canvas-run']) $(id).hidden = running
 }
 
-async function loadRun(id, selectedNode) {
+async function loadRun(id, selectedNode, focusStage) {
   const view = runView = {}
   graph = undefined
   cards.replaceChildren()
@@ -551,13 +766,32 @@ async function loadRun(id, selectedNode) {
     const data = await session.api('relay/rounds?project=' + session.project + '&id=' + id)
     if (!visible() || runView !== view) return
     view.data = data
-    $('canvas-open-review').hidden = !data.isolated || !['waiting', 'confirmed', 'rejected'].includes(data.status)
+    if(data.program && data.status==='running') {
+      const follow=async()=>{
+        if(!visible()||runView!==view)return
+        try {
+          const state=await session.api('relay/rounds?project='+session.project+'&id='+id)
+          if(!visible()||runView!==view)return
+          if(state.status!=='running'||!view.round) return loadRun(id,selected)
+          const latest=state.rounds.at(-1)
+          if(latest&&JSON.stringify(latest)!==JSON.stringify(view.round)) {
+            view.data=state
+            showRound(latest)
+          }
+          setTimeout(follow,1500)
+        }catch {
+          if(visible()&&runView===view) inspector.append(button('重新读取',()=>loadRun(id),'secondary'))
+        }
+      }
+      setTimeout(follow,900)
+    }
+    $('canvas-open-review').hidden = !data.isolated || !['waiting', 'confirmed', 'rejected', 'revised'].includes(data.status)
     if (!data.rounds.length) {
       inspector.replaceChildren(elem('p', '这次接力暂无节点运行记录。', 'muted'))
       return
     }
     graph = defaultGraph(data)
-    selected = selectedNode ?? graph.nodes[data.resume?.stage]?.id ??
+    selected = (data.resume?.program?graph.nodes[data.resume.stage]?.id:undefined) ?? selectedNode ?? graph.nodes[data.resume?.stage ?? focusStage]?.id ??
       (graph.nodes.find(node => node.agent === 'dsh') || graph.nodes[0]).id
     $('canvas-rounds').replaceChildren(...data.rounds.map(round => {
       const item = button(roundLabel(round.attempt), () => showRound(round), 'secondary')
@@ -568,6 +802,7 @@ async function loadRun(id, selectedNode) {
     const right = Math.max(...points().map(([id, p]) => p.x + ((id === 'start' || id === 'end') ? 136 : 188)))
     setScale(Math.min(1, viewport.clientWidth / (right + 12)))
     viewport.scrollTo(0, 0)
+    if(data.resume?.program) cards.querySelector('[data-selected=true]')?.scrollIntoView({block:'nearest',inline:'nearest'})
   } catch (error) {
     if (visible() && runView === view) {
       inspector.replaceChildren(elem('p', error.message, 'error'), button('重新读取', () => loadRun(id), 'secondary'))
@@ -575,7 +810,7 @@ async function loadRun(id, selectedNode) {
   }
 }
 
-export function showCanvasRuns(records, id) {
+export function showCanvasRuns(records, id, focusStage) {
   if (!runView) {
     editorLayout = { graph, selected, connecting, scale, left: viewport.scrollLeft, top: viewport.scrollTop,
       error: $('canvas-error').textContent }
@@ -588,7 +823,7 @@ export function showCanvasRuns(records, id) {
   if (!relays.length) picker.append(new Option('暂无接力', ''))
   const latest = relays.find(relay => relay.status === 'running') ||
     relays.find(relay => relay.status === 'waiting') || relays.find(relay => relay.status === 'paused') || relays[0]
-  return loadRun(id ?? latest?.id)
+  return loadRun(id ?? latest?.id, undefined, focusStage)
 }
 
 export function restoreCanvasEditor() {
@@ -611,6 +846,7 @@ function load(template = {}) {
   $('canvas-isolated').checked = Boolean(template.isolated)
   $('canvas-human').checked = Boolean(template.human || template.isolated)
   graph = defaultGraph(template)
+  inputDraft=graph.inputs===undefined?'':JSON.stringify(graph.inputs,null,2)
   selected = template.focusTask ? graph.entry : null
   connecting = null
   dirty = false
@@ -625,7 +861,7 @@ function load(template = {}) {
 
 export function setCanvasTemplates(items) {
   session.items = items
-  $('canvas-picker').replaceChildren(new Option('新建工作流', ''), ...items.map(item => new Option(item.name, item.id)))
+  $('canvas-picker').replaceChildren(new Option('新建工作流', ''), new Option('示例 · 批量核对与审批','sample'), ...items.map(item => new Option(item.name, item.id)))
   $('canvas-picker').value = session.id ?? ''
 }
 
@@ -637,6 +873,9 @@ async function save(run) {
   $('canvas-error').textContent = ''
   let launched = false
   try {
+    if(inputDraft.trim()) {
+      try {graph.inputs=JSON.parse(inputDraft)} catch { throw Error('请检查开始节点，默认输入必须是有效 JSON 对象。') }
+    } else delete graph.inputs
     const body = { project: session.project, action: 'save', id: session.id, name: $('canvas-name').value.trim(),
       canvas: graph, human: $('canvas-human').checked, isolated: $('canvas-isolated').checked }
     const items = await session.api('workflows', body)
@@ -645,7 +884,9 @@ async function save(run) {
     session.onSaved(items)
     $('canvas-result').textContent = '已保存'
     if (run) {
-      await session.api('workflows', { project: session.project, action: 'run', id: session.id })
+      if(items.find(item=>item.id===session.id)?.canvas?.inputs) {
+        if(!await session.launchFlow(session.id,undefined,session.project)) return
+      } else await session.api('workflows', { project: session.project, action: 'run', id: session.id })
       launched = true
     }
   } catch (error) { $('canvas-error').textContent = error.message }
@@ -665,10 +906,21 @@ $('canvas-run-picker').onchange = event => loadRun(Number(event.currentTarget.va
 $('canvas-open-review').onclick = () => { if (runView?.data) session.onReview(runView.data) }
 $('canvas-picker').onchange = event => {
   if (!canLeaveCanvas()) { event.currentTarget.value = session.id ?? ''; return }
+  if(event.currentTarget.value==='sample') {load(sampleFlow());selected='start';draw();return}
   load(session.items.find(item => item.id === Number(event.currentTarget.value)))
 }
-$('canvas-add').onclick = () => {
-  if (graph.nodes.length >= 8) return
+$('canvas-add').onclick = () => addNode(false)
+$('canvas-add-test').onclick = () => addNode(true)
+const addFlow=$('canvas-add-flow')
+for(const [label,match] of [['流程控制',false],['数据与报告',true]]) {
+  const group=elem('optgroup')
+  group.label=label
+  for(const [op,title] of Object.entries(operations)) if(Boolean(dataNames[op])===match)group.append(new Option(title,op))
+  addFlow.append(group)
+}
+addFlow.onchange=()=>{if(addFlow.value)addNode(false,addFlow.value);addFlow.value=''}
+function addNode(test,op) {
+  if (graph.nodes.length >= 32) return
   const position = freeAgentPosition(graph.nodes.length)
   if (!position) {
     $('canvas-error').textContent = '画布没有可放置的空间，请移动现有节点后重试。'
@@ -678,13 +930,15 @@ $('canvas-add').onclick = () => {
     id: crypto.randomUUID(), agent: 'dsh', task: '', mode: 'review',
     ...position, pass: 'end', fail: null,
   }
+  if(test) Object.assign(node,{agent:'localtest',suite:'auto',task:'完整测试 · 自动识别'})
+  if(op) Object.assign(node,newLogic(op))
   graph.nodes.push(node)
   selected = node.id
   connecting = null
   change()
   draw()
   cards.lastElementChild?.previousElementSibling?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-  inspector.querySelector('textarea').focus()
+  inspector.querySelector(test?'#test-suite':op?'[data-field]':'textarea')?.focus()
 }
 $('canvas-save').onclick = () => save(false)
 $('canvas-run').onclick = () => save(true)

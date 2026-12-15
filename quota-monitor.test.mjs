@@ -28,7 +28,7 @@ test('keeps all quota windows, groups, balances and reset credits from ai-usageb
   assert.equal(cards[1].rows[0].usedPercent, 0)
   assert.equal(cards[1].rows[0].resetAt, undefined)
   assert.ok(!cards.some(card => card.id === 'openai'))
-  assert.ok(cards.some(card => card.id === 'modelstudio' && card.agent === 'Claude Code'))
+  assert.ok(cards.some(card => card.id === 'modelstudio' && card.agent === undefined))
 })
 
 test('keeps unavailable and stale data distinct across the Claude providers', () => {
@@ -38,7 +38,7 @@ test('keeps unavailable and stale data distinct across the Claude providers', ()
     id: 'anthropic', display_name: 'Claude', status: 'ready', stale: true,
     sections: [{ type: 'metric', label: 'Session', percent: 8 }],
   }]), false, true)
-  assert.equal(cards[0].agent, 'Claude Code')
+  assert.equal(cards[0].agent, undefined)
   assert.equal(cards[0].name, '阿里云百炼 Token Plan')
   assert.deepEqual(cards[0].rows, [])
   assert.match(cards[0].message, /登录/)

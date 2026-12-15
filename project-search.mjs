@@ -85,7 +85,7 @@ export function createProjectSearch(db) {
   `)
   const deleted = db.prepare("SELECT title, source FROM todos WHERE project = ? AND state = 'deleted'")
 
-  return (project, text, { automatic = false, exclude = [] } = {}) => {
+  return (project, text, { automatic = false, exclude = [], stale } = {}) => {
     const query = fold(text).slice(0, 400)
     if (!query) return []
     const terms = queryParts(query)
@@ -108,7 +108,7 @@ export function createProjectSearch(db) {
     const exclusions = new Set(exclude)
     const tombstones = automatic ? deleted.all(project).map(row => ({ title: fold(row.title), source: row.source })) : []
     const rows = read.all({ project, ids: JSON.stringify([...ids]) }).flatMap(row => {
-      if (row.kind === 'run' && exclusions.has(row.id)) return []
+      if (row.kind === 'run' && (exclusions.has(row.id) || stale?.(row.id))) return []
       const title = fold(row.title)
       const body = fold(row.body)
       if (row.kind === 'run' && tombstones.some(mark => row.id === mark.source || title.includes(mark.title) || body.includes(mark.title))) return []

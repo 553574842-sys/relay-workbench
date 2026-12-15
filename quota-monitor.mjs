@@ -52,7 +52,7 @@ function entryMessage(entry, source) {
   return '暂时无法读取额度，请稍后刷新。'
 }
 
-export function normalizeQuotaReport(report, configured, bailian) {
+export function normalizeQuotaReport(report, configured) {
   if (report?.schema_version !== 1 || !Array.isArray(report.entries)) throw Error('Unsupported usage report')
   const cards = report.entries.flatMap(entry => {
     const id = text(entry?.id)
@@ -65,7 +65,6 @@ export function normalizeQuotaReport(report, configured, bailian) {
     const rows = published.map(quotaRow).filter(Boolean)
     return [{
       id, vendor, name: vendor === 'modelstudio' ? source.name : name,
-      ...(vendor === 'modelstudio' && bailian && { agent: 'Claude Code' }),
       updatedAt: date(entry.fetched_at),
       message: entryMessage(entry, source) || (!rows.length ? '供应商未报告额度。' : ''),
       rows,
@@ -74,7 +73,6 @@ export function normalizeQuotaReport(report, configured, bailian) {
   for (const [vendor, source] of sources) {
     if (cards.some(card => card.vendor === vendor)) continue
     cards.push({ id: vendor, vendor, name: source.name, rows: [],
-      ...(vendor === 'modelstudio' && bailian && { agent: 'Claude Code' }),
       message: configured ? '请在 ai-usagebar 中启用此数据源。' : source.missing })
   }
   return cards
@@ -87,7 +85,7 @@ export function createQuotaMonitor(dataDir, resolveAgent) {
   let inflight
   let previous
 
-  async function readUsagebar(bailian) {
+  async function readUsagebar() {
     const home = process.env.APPDATA
     const config = home && [join(home, 'ai-usagebar', 'config', 'config.toml'), join(home, 'ai-usagebar', 'config.toml')].find(existsSync)
     const defaultPath = join(dataDir, 'quota-monitor-core.toml')
@@ -103,18 +101,18 @@ export function createQuotaMonitor(dataDir, resolveAgent) {
       }
       const { stdout } = await run(executable, ['--config', config || defaultPath, 'usage', '--json'],
         { cwd: dataDir, windowsHide: true, timeout: 20000, maxBuffer: 1024 * 1024, env })
-      return { cards: normalizeQuotaReport(JSON.parse(stdout), Boolean(config), bailian) }
+      return { cards: normalizeQuotaReport(JSON.parse(stdout), Boolean(config)) }
     } catch (error) {
       return { error: error.code === 'ENOENT' ? '找不到 ai-usagebar，请安装或配置启动路径。' :
         '读取 ai-usagebar 失败，请稍后刷新并检查本机配置。',
-        cards: normalizeQuotaReport({ schema_version: 1, entries: [] }, Boolean(config), bailian)
+        cards: normalizeQuotaReport({ schema_version: 1, entries: [] }, Boolean(config))
           .map(card => ({ ...card, message: '额度暂不可用。' })) }
     }
   }
 
   async function read() {
-    const bailian = resolveAgent('claude').id.startsWith('cc-switch:')
-    const [base, cloud] = await Promise.all([readUsagebar(bailian), readCloudQuotaCards(dataDir, bailian)])
+    const route = resolveAgent('claude')
+    const [base, cloud] = await Promise.all([readUsagebar(), readCloudQuotaCards(dataDir, route)])
     const providers = new Set(cloud.map(card => card.vendor))
     return { ...base, cards: [...base.cards.filter(card => !providers.has(card.vendor)), ...cloud] }
   }

@@ -1,6 +1,8 @@
-const agents = new Set(['codex', 'claude', 'dsh', 'antigravity', 'grokbot'])
+import {binding,normalizeLogic,usesLogic,checkedValue} from './flow-logic.mjs'
+import {localStep} from './suite-node.mjs'
+const agents = new Set(['flow','localtest','codex', 'claude', 'dsh', 'antigravity', 'grokbot'])
 const modes = new Set(['review', 'write'])
-const testers = new Set(['dsh', 'antigravity'])
+const testers = new Set(['dsh', 'antigravity','localtest'])
 const markers = new Set(['start', 'end'])
 
 function position(point) {
@@ -12,19 +14,40 @@ function position(point) {
 }
 
 export function compileCanvas(graph) {
-  if (!Array.isArray(graph?.nodes) || graph.nodes.length < 2 || graph.nodes.length > 8) {
-    throw Error('画布需要 2 到 8 个 Agent 节点。')
-  }
+  if (!Array.isArray(graph?.nodes) || !graph.nodes.length || graph.nodes.length>32) throw Error('画布需要 1 到 32 个节点。')
+  const logic=usesLogic(graph)
+  if(graph.nodes.length===1 && !logic && graph.nodes[0]?.agent!=='localtest') throw Error('单个 Agent 可直接在对话中派活。')
+  if(graph.parallel && logic) throw Error('固定并行审查不支持变量绑定，请使用并行汇总节点。')
+  if(graph.inputs!==undefined && (!graph.inputs || Array.isArray(graph.inputs)||typeof graph.inputs!=='object'))
+    throw Error('开始节点需填写 JSON 对象。')
+  const aliases=new Set()
 
   const nodes = new Map()
   for (const node of graph.nodes) {
     if (!node || typeof node.id !== 'string' || !/^[a-z\d-]{1,48}$/.test(node.id) || markers.has(node.id) ||
         nodes.has(node.id) || !agents.has(node.agent) || !modes.has(node.mode)) throw Error('画布包含无效或重复的节点。')
+    let bound={}
+    if (node.bind) {
+      const name=binding(node.bind)
+      if(aliases.has(name)) throw Error('重复的输出名称 '+name)
+      aliases.add(name)
+      bound={bind:name}
+    }
+    if(node.agent==='flow') {
+      if(node.op==='condition' ? !node.fail : node.fail!==null) throw Error('条件判断需要连接是、否两个出口，其他流程节点仅使用完成出口。')
+      nodes.set(node.id,{id:node.id,...normalizeLogic(node),...bound,...position(node),pass:node.pass,fail:node.fail})
+      continue
+    }
+    if(node.agent==='localtest') {
+      if(node.mode!=='review') throw Error('测试节点不能申请修改权限。')
+      nodes.set(node.id,{id:node.id,...localStep(node.suite),...bound,...position(node),pass:node.pass,fail:node.fail})
+      continue
+    }
     if (typeof node.task !== 'string' || !node.task.trim() || node.task.length > 4000) throw Error('请填写每个 Agent 的任务，单个任务最多 4000 字符。')
     const { id, agent, mode, pass, fail } = node
     if (agent === 'grokbot' && mode !== 'review') throw Error('Grok Bot 节点仅支持只读审查和结果导入。')
-    if (fail !== null && !testers.has(agent)) throw Error('只有 DSH 和 Antigravity 支持测试失败连线。')
-    nodes.set(id, { id, agent, task: node.task.trim(), mode, ...position(node), pass, fail })
+    if (fail !== null && !testers.has(agent)) throw Error('只有独立测试、DSH 和 Antigravity 支持测试失败连线。')
+    nodes.set(id, { id, agent, task: node.task.trim(), mode, ...bound,...position(node), pass, fail })
   }
 
   const path = new Set()
@@ -36,7 +59,7 @@ export function compileCanvas(graph) {
     const node = nodes.get(id)
     if (!node) throw Error('请连接开始节点和每个 Agent 的完成出口。')
     path.add(id)
-    if (node.fail !== null) visit(node.fail)
+    if (node.fail !== null && !(node.op==='condition' && node.fail==='end')) visit(node.fail)
     if (node.pass !== 'end') visit(node.pass)
     path.delete(id)
     visited.add(id)
@@ -57,18 +80,18 @@ export function compileCanvas(graph) {
     ordered.reverse()
   }
 
-  const mentions = ordered.map(node => '@' + node.agent + ' ' + node.task)
+  const mentions = ordered.map(node => node.agent==='flow'?node.task:'@' + node.agent + ' ' + node.task)
   const message = graph.parallel ? mentions[0] + '\n并行审查\n' + mentions.slice(1).join('\n')
     : mentions.join(' → ')
-  if (message.length > 8000) throw Error('工作流的任务总长度不能超过 8000 字符。')
+  if (message.length > (logic?64000:8000)) throw Error('工作流的任务总长度不能超过 8000 字符。')
   const linear = ordered.every((node, index) => node.pass === (ordered[index + 1]?.id || 'end') &&
     node.fail === null && (index === 0 || node.mode === 'review'))
   const indexes = new Map(ordered.map((node, index) => [node.id, index]))
-  const steps = ordered.map(({ agent, task, mode, pass, fail }) => ({
-    agent, task, mode, ...(!linear && !graph.parallel && { route: { pass: indexes.get(pass) ?? null, fail: indexes.get(fail) ?? null, mode } }),
+  const steps = ordered.map(({ id,x,y,pass,fail,...step }) => ({
+    ...step, ...((logic||!linear) && !graph.parallel && { route: { pass: indexes.get(pass) ?? null, fail: indexes.get(fail) ?? null, mode:step.mode } }),
   }))
   return {
-    canvas: { entry: graph.entry, start: position(graph.start), end: position(graph.end), nodes: [...nodes.values()],
+    canvas: { entry: graph.entry, ...(logic && {inputs:checkedValue(graph.inputs??{},16000)}), start: position(graph.start), end: position(graph.end), nodes: [...nodes.values()],
       ...(graph.parallel && { parallel: graph.parallel }) },
     message, mode: ordered[0].mode, steps,
   }

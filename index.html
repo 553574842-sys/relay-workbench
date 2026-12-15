@@ -3,14 +3,23 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Agent 工作台</title>
+<link rel="icon" type="image/png" href="/assets/relay-logo.png">
 <link rel="stylesheet" href="/assets/workflow-canvas.css">
 <link rel="stylesheet" href="/assets/scheduled-reports.css">
 <link rel="stylesheet" href="/assets/terminal.css">
 <link rel="stylesheet" href="/assets/workbench.css">
 <div id="shell">
   <nav id="workspace" aria-label="项目">
-    <div class="brand"><span class="mark" aria-hidden="true">›_</span>Relay Workbench</div>
+    <div class="brand"><img class="mark" src="/assets/relay-logo.png" width="25" height="25" alt="">Relay Workbench</div>
     <button id="new-task" type="button"><span aria-hidden="true">＋</span> 新任务</button>
+    <button id="task-center-toggle" type="button" aria-controls="task-center" aria-haspopup="dialog">
+      <svg class="ui-icon" aria-hidden="true"><use href="/assets/workbench-icons.svg#inbox"></use></svg>
+      任务中心<small id="task-center-waiting" hidden></small>
+    </button>
+    <button id="session-toggle" type="button" aria-controls="session-dialog" aria-haspopup="dialog">
+      <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4v5h5M3.5 9A9 9 0 1 1 4 16M12 7v5l3 2"/></svg>
+      历史会话
+    </button>
     <div class="section-bar">
       <h2>项目</h2>
       <button class="icon-button" id="open-folder" type="button" aria-label="打开项目" title="打开项目"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="/assets/workbench-icons.svg#folder-add"></use></svg></button>
@@ -20,6 +29,7 @@
     <div class="workspace-tools">
       <button id="external-task-toggle" class="secondary" type="button" aria-haspopup="dialog" aria-controls="external-task-dialog">发现的任务</button>
       <div class="actions" id="desktop-tools" hidden>
+        <button id="desktop-layout" class="icon-button" type="button" aria-label="窗口与分屏" title="窗口与分屏" aria-haspopup="dialog"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></svg></button>
         <button id="open-browser" class="icon-button" type="button" aria-label="浏览器" title="浏览器"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="/assets/workbench-icons.svg#browser"></use></svg></button>
         <button id="open-terminal" class="icon-button" type="button" aria-label="终端" title="终端" aria-controls="terminal-panel" aria-expanded="false"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="/assets/workbench-icons.svg#terminal"></use></svg></button>
       </div>
@@ -49,7 +59,7 @@
     </section>
     <section id="chat" aria-label="对话">
       <div class="empty">
-        <span class="mark" aria-hidden="true">›_</span>
+        <img class="mark" src="/assets/relay-logo.png" width="25" height="25" alt="">
         <h2>打开代码项目，给 AI 派活</h2>
         <p>打开项目文件夹后，就能在同一个对话里给 Codex、Claude Code 等工具派任务、看进度。</p>
         <button class="primary" id="empty-open" type="button">打开项目</button>
@@ -66,6 +76,7 @@
             <label>改动文件（每行一个）<textarea id="handoff-files" rows="2" maxlength="12000"></textarea></label>
             <label>测试与验证<textarea id="handoff-verification" rows="2" maxlength="8000"></textarea></label>
             <label>未完成事项（每行一项）<textarea id="handoff-remaining" rows="2" maxlength="9600"></textarea></label>
+            <label><input id="handoff-allow-read" type="checkbox"> 允许接手方按需补读原始输出，含编辑时删去的内容（仅只读交接，最多追加一次模型调用）</label>
           </div>
         </details>
         <details id="handoff-preview"><summary>查看将发送的项目上下文</summary><pre id="handoff-context"></pre></details>
@@ -103,6 +114,7 @@
         <div class="section-bar">
           <h2 id="review-title" tabindex="-1">改动与测试</h2>
           <div class="actions">
+            <button id="review-compare" class="secondary" type="button" hidden>对比方案</button>
             <button id="review-workflow" class="secondary" type="button">查看执行轮次</button>
             <button id="review-back" class="secondary" type="button">返回对话</button>
           </div>
@@ -119,17 +131,23 @@
               </section>
               <section class="review-box" aria-labelledby="review-file-title">
                 <h3 id="review-file-title">逐文件差异</h3>
+                <p id="review-origin" class="muted"></p>
                 <p id="review-file-status" class="muted" role="status"></p>
                 <pre id="review-patch" tabindex="0" aria-label="文件差异" hidden></pre>
+                <div id="review-notes" hidden></div>
               </section>
             </div>
             <section class="review-box" aria-labelledby="review-tests-title">
               <h3 id="review-tests-title">测试与验证记录</h3>
               <div id="review-evidence"></div>
+              <div id="review-arbitration" hidden></div>
             </section>
           </div>
           <div class="review-footer">
             <p id="review-apply-state" class="muted"></p>
+            <span id="review-revise-error" class="error" role="alert"></span>
+            <button id="review-undo" class="secondary" type="button" hidden>撤销本次应用</button>
+            <button id="review-revise" class="primary" type="button" hidden>交给 Codex 返工</button>
             <button id="review-apply" class="primary" type="button" hidden>确认并应用到原项目</button>
           </div>
         </div>
@@ -149,11 +167,15 @@
           <button type="button" data-records-tab="runs" aria-pressed="true">运行历史</button>
           <button type="button" data-records-tab="constraints" aria-pressed="false">项目约束</button>
           <button type="button" data-records-tab="pins" aria-pressed="false">固定信息</button>
-          <button type="button" data-records-tab="memory" aria-pressed="false">长期记忆</button>
+          <button type="button" data-records-tab="memory" aria-pressed="false">长期记忆<small id="learn-count" hidden></small></button>
         </nav>
         <p id="history-error" role="status"></p>
         <div id="history-search-results" class="record-box" aria-live="polite" hidden></div>
         <section id="records-runs" class="record-pane" aria-label="运行历史">
+          <details id="brief" class="record-box">
+            <summary id="brief-caption">项目摘要</summary>
+            <div id="brief-content"></div>
+          </details>
           <section class="record-box">
             <h3>接力记录</h3>
             <ul id="records-relay-list" class="record-list"></ul>
@@ -191,6 +213,21 @@
           </form>
         </section>
         <section id="records-memory" class="record-pane" aria-label="长期记忆" hidden>
+          <div class="actions learn-toolbar">
+            <span class="muted">新对话自动提取候选，确认后才用于后续任务。</span>
+            <button type="button" class="secondary" id="learn-history">从历史批量提取</button>
+          </div>
+          <p id="learn-result" class="muted" role="status"></p>
+          <details id="memory-insights" class="record-box">
+            <summary>检索原因与引用效果</summary>
+            <form id="memory-check" class="actions">
+              <input type="search" id="memory-question" placeholder="输入问题，查看会带入哪些记忆" aria-label="试查长期记忆" maxlength="400">
+              <button class="secondary" type="submit">试查</button>
+            </form>
+            <small id="memory-check-state" role="status"></small>
+            <div id="memory-metrics"></div>
+            <div id="memory-explain"></div>
+          </details>
           <div id="memory-current" class="record-box"></div>
           <div class="record-box">
             <div class="actions">
@@ -202,6 +239,7 @@
               <label id="memory-form-title" for="memory-text">添加候选记忆</label>
               <textarea id="memory-text" rows="3" maxlength="1600" required></textarea>
               <div class="actions">
+                <select id="memory-target" aria-label="确认后保存为" hidden><option value="note">长期记忆</option><option value="constraint">项目约束</option></select>
                 <select id="memory-kind" aria-label="记忆类型"><option value="note">项目记录</option><option value="workflow">接力经验</option><option value="repair">修复经验</option><option value="efficiency">效率经验</option></select>
                 <select id="memory-source-kind" aria-label="证据类型"><option value="run">运行</option><option value="todo">待办</option></select>
                 <input id="memory-source" type="number" min="1" aria-label="证据编号" placeholder="证据编号（可选）">
@@ -230,11 +268,38 @@
           <div class="section-bar">
             <h3 id="workflow-templates-title">接力分工</h3>
             <div class="actions">
+              <button id="open-project-kit" class="secondary" type="button">技能与工具</button>
+              <button id="delegation-new" class="secondary" type="button" aria-controls="delegation-form" aria-expanded="false">自动分工</button>
               <button id="workflow-new-form" class="secondary" type="button" aria-controls="workflow-form" aria-expanded="false">新建分工</button>
               <button id="workflow-new-canvas" class="secondary" type="button">新建画布</button>
             </div>
           </div>
           <p id="workflow-error" class="error" role="status"></p>
+          <section id="delegation-form" class="panel-fields" aria-label="自动分工" hidden>
+            <label>任务目标<textarea id="delegation-goal" rows="3" maxlength="1600" placeholder="描述想要的结果，Agent 会规划步骤和验收要求"></textarea></label>
+            <div class="actions">
+              <label>由谁规划 <select id="delegation-planner"><option value="codex">Codex</option><option value="claude">Claude Code</option></select></label>
+              <label>执行权限 <select id="delegation-mode"><option value="review">全部只读</option><option value="write">首步可修改 · 独立 Git 工作区</option></select></label>
+            </div>
+            <div class="actions" id="delegation-team">
+              <span>可派给</span>
+              <label><input type="checkbox" value="codex" checked> Codex</label>
+              <label><input type="checkbox" value="claude" checked> Claude Code</label>
+              <label><input type="checkbox" value="dsh" checked> DSH</label>
+              <label><input type="checkbox" value="antigravity" checked> Antigravity</label>
+            </div>
+            <p class="muted">生成分工会用当前连接调用一次规划方，仅提供目标和项目约束。确认派活后按顺序执行，最后由你确认。</p>
+            <div class="actions">
+              <button type="button" id="delegation-generate" class="secondary">生成分工</button>
+              <button type="button" id="delegation-cancel">取消</button>
+            </div>
+            <p id="delegation-status" role="status" class="muted"></p>
+            <div class="panel-fields" id="delegation-rows"></div>
+            <div class="actions" id="delegation-actions" hidden>
+              <button type="button" id="delegation-dispatch" class="primary">确认分工并派活</button>
+              <button type="button" id="delegation-edit">重新规划</button>
+            </div>
+          </section>
           <form id="workflow-form" class="panel-fields" hidden>
             <label>分工名称 <input id="workflow-name" maxlength="100" required></label>
             <label>Agent 步骤<textarea id="workflow-message" rows="3" maxlength="8000" placeholder="@Codex 改代码 → @Claude 审查改动" required></textarea></label>
@@ -308,6 +373,7 @@
                 <div class="section-bar"><h4 id="report-doc-title">项目知识库</h4><button id="report-doc-add" class="secondary" type="button">添加资料</button></div>
                 <ul id="report-documents" class="record-list"></ul>
                 <form id="report-doc-form" class="panel-fields" hidden>
+                  <label>从文件填入正文 · 保存后生效<input id="report-doc-file" type="file" accept=".txt,.md,.markdown"></label>
                   <label>资料标题<input name="title" required maxlength="120"></label>
                   <label>资料正文<textarea name="body" required maxlength="16000" rows="5"></textarea></label>
                   <div class="actions"><button type="submit" class="secondary">保存资料</button><button id="report-doc-cancel" type="button">取消</button></div>
@@ -331,6 +397,8 @@
             <input type="checkbox" id="canvas-human" hidden>
             <input type="checkbox" id="canvas-isolated" hidden>
             <button id="canvas-add" type="button">＋ 添加 Agent</button>
+            <button id="canvas-add-test" type="button">＋ 测试</button>
+            <select id="canvas-add-flow" aria-label="添加流程节点"><option value="">＋ 流程节点</option></select>
           </div>
           <div id="canvas-run-controls" class="actions" hidden>
             <select id="canvas-run-picker" aria-label="查看接力"></select>
@@ -401,6 +469,17 @@
     </section>
   </aside>
 </div>
+<dialog id="review-note-dialog" aria-labelledby="review-note-title">
+  <form id="review-note-form">
+    <h3 id="review-note-title"></h3>
+    <pre id="review-note-code"></pre>
+    <textarea id="review-note-text" rows="4" maxlength="1000" required aria-label="修改意见" placeholder="这行希望怎么改？"></textarea>
+    <div class="actions">
+      <button type="button" id="review-note-cancel">取消</button>
+      <button type="submit" class="primary" id="review-note-save">保存批注</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="review-apply-dialog" aria-labelledby="review-apply-title">
   <div class="section-bar"><h2 id="review-apply-title">确认应用到原项目</h2></div>
   <p id="review-apply-target"></p>
@@ -428,6 +507,7 @@
     <li>从左侧选择项目，或用「打开项目」添加代码所在的文件夹。</li>
     <li>在底部写任务。用 @Codex 或 @Claude 指定谁来做，点「发送」开始。</li>
     <li>在中间的对话里看进度和结果。要安排多个 Agent 接着做，打开「工作流」。</li>
+    <li>验收本机页面时，把示例换成你的网址和操作。<br><code>@Codex 浏览器验收 http://localhost:5173/ 点击「查看详情」，应看到「详细信息」。</code><br>批准动作后，在运行记录查看截图和控制台错误。</li>
   </ol>
   <div class="actions">
     <button id="usage-open-project" class="secondary" type="button">打开项目</button>
@@ -447,12 +527,118 @@
   <p id="quota-status" class="muted" role="status"></p>
   <ul id="quota-list"></ul>
 </dialog>
+<dialog id="learn-dialog" aria-labelledby="learn-title">
+  <div class="section-bar">
+    <h2 id="learn-title">从历史批量提取</h2>
+    <button id="learn-close" class="icon-button" type="button" aria-label="关闭批量提取">×</button>
+  </div>
+  <p id="learn-project"></p>
+  <p class="muted">只在本机整理所选对话，提取项目决定和长期要求。原始记录保持不变。</p>
+  <div class="section-bar">
+    <span id="learn-total" class="muted"></span>
+    <button id="learn-all" class="secondary" type="button">全选</button>
+  </div>
+  <div id="learn-list"></div>
+  <p id="learn-message" role="status"></p>
+  <div class="actions">
+    <button id="learn-cancel" type="button">取消</button>
+    <button id="learn-start" class="primary" type="button" disabled>提取到待确认</button>
+  </div>
+</dialog>
+<dialog id="session-link-dialog" aria-labelledby="session-link-heading">
+  <form id="session-link-form">
+    <h2 id="session-link-heading">关联项目</h2>
+    <p class="muted" id="session-link-source"></p>
+    <p>只将选中范围用于提取待办和候选记忆。原始会话、恢复目录和后续新消息不受影响。</p>
+    <label>目标项目<select required id="session-destination"></select></label>
+    <label>从这条消息开始<select required id="session-first"></select></label>
+    <label>到这条消息为止<select required id="session-last"></select></label>
+    <small class="muted" id="session-link-summary"></small>
+    <p class="error" role="alert" id="session-link-error"></p>
+    <div class="actions">
+      <button id="session-unlink" type="button" hidden>解除关联</button>
+      <button id="session-link-cancel" type="button" class="secondary">取消</button>
+      <button id="session-link-save" type="submit" class="primary" disabled>确认关联</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="session-dialog" aria-labelledby="session-title">
+  <div class="session-bar">
+    <h2 id="session-title">历史会话</h2>
+    <input id="session-search" type="search" aria-label="搜索项目、路径或会话标题" placeholder="搜索项目、路径或标题" autocomplete="off" autofocus>
+    <select id="session-agent" aria-label="按 Agent 筛选"><option value="">全部 Agent</option><option value="codex">Codex</option><option value="claude">Claude Code</option><option value="dsh">DSH</option><option value="antigravity">Antigravity</option></select>
+    <button id="session-reload" class="icon-button" type="button" title="刷新会话" aria-label="刷新会话"><svg class="ui-icon" aria-hidden="true"><use href="/assets/workbench-icons.svg#refresh"></use></svg></button>
+    <button id="session-close" class="icon-button" type="button" aria-label="关闭历史会话">×</button>
+  </div>
+  <div class="session-layout">
+    <div id="session-list" aria-label="本机会话"></div>
+    <section id="session-reader">
+      <div id="session-blank" class="muted">选择一条会话查看内容</div>
+      <div id="session-head" hidden>
+        <div class="session-flex"><strong id="session-project"></strong><span class="muted" id="session-subtitle"></span></div>
+        <p class="muted" id="session-path"></p>
+        <div class="session-flex"><small id="session-linked"></small><button type="button" class="secondary" id="session-link">关联项目</button></div>
+      </div>
+      <div id="session-messages" aria-label="历史对话" hidden></div>
+      <details id="session-todos" hidden>
+        <summary></summary>
+        <div id="session-candidates"></div>
+        <button id="session-import" class="secondary" type="button">加入项目待办</button>
+        <button id="session-extract" class="secondary" type="button">扫描整条会话</button>
+      </details>
+      <div id="session-actions" class="session-flex" hidden>
+        <span class="muted" id="session-hint"></span>
+        <button id="session-learn" class="secondary" type="button">批量提取记忆</button>
+        <button id="session-transfer" class="secondary" type="button">跨 Agent 交接</button>
+        <button id="session-resume" class="primary" type="button">恢复会话</button>
+      </div>
+      <form id="session-compose" hidden>
+        <div class="session-flex">
+          <strong id="session-purpose"></strong>
+          <select id="session-target" aria-label="交接给"></select>
+          <select id="session-mode" aria-label="会话权限"><option value="review">只读审查</option><option value="write">允许修改</option></select>
+        </div>
+        <p class="muted" id="session-route"></p>
+        <textarea id="session-task" aria-label="下一步任务" placeholder="接下来希望它做什么？" rows="2" maxlength="8000" required></textarea>
+        <div class="session-flex">
+          <button id="session-back" type="button">返回原对话</button>
+          <button id="session-send" class="primary" type="submit">发送</button>
+        </div>
+      </form>
+      <p id="session-error" class="error" role="alert"></p>
+    </section>
+  </div>
+</dialog>
+<dialog id="task-center" aria-labelledby="task-center-title">
+  <div class="section-bar">
+    <h2 id="task-center-title">任务中心</h2>
+    <button type="button" class="secondary" id="open-notices">通知</button>
+    <input id="task-center-search" type="search" aria-label="搜索项目、任务或编号" placeholder="搜索项目、任务或编号" autocomplete="off" autofocus>
+    <button id="task-center-close" class="icon-button" type="button" aria-label="关闭任务中心">×</button>
+  </div>
+  <details id="project-resources">
+    <summary>当前项目的 Agent 资源</summary>
+    <div class="actions">
+      <label for="resource-timeout">空闲后休眠</label>
+      <select id="resource-timeout" disabled><option value="1">1 分钟</option><option value="5">5 分钟</option><option value="15">15 分钟</option><option value="30">30 分钟</option></select>
+      <button type="button" class="secondary" id="resource-toggle" disabled>立即休眠</button>
+    </div>
+    <p class="muted" id="resource-status" role="status"></p>
+    <div id="resource-rows"></div>
+    <small>只统计当前项目由工作台启动的 Agent 主进程。每轮结束释放进程，休眠会清理建议缓存并停止生成建议。再次派活时自动唤醒，沿用匹配的会话。</small>
+  </details>
+  <div id="task-center-filters" role="group" aria-label="任务状态"></div>
+  <p id="task-center-message" class="muted" role="status"></p>
+  <div id="task-center-list" aria-label="全部项目的任务"></div>
+</dialog>
 <dialog id="external-task-dialog" aria-labelledby="external-task-title">
   <div class="section-bar">
     <h2 id="external-task-title">发现的任务</h2>
     <button id="external-task-close" class="icon-button" type="button" aria-label="关闭发现的任务" autofocus>×</button>
   </div>
-  <p class="muted">查看在工作台外运行的 Codex 或 Claude Code 任务，并打开对应的项目文件夹。</p>
+  <p class="muted">查看工作台外的 Codex、Claude Code、DSH 和 Antigravity 任务。</p>
+  <label><input type="checkbox" id="external-local"> 只读查看当前项目近 30 分钟的会话状态，关闭此页即停止读取</label>
+  <label><input type="checkbox" id="external-native"> 只读发现全部项目近 30 分钟的 DSH 和 Antigravity CLI 会话</label>
   <div id="external-task-setup" class="actions"></div>
   <p id="external-task-status" class="muted" role="status"></p>
   <ul id="external-task-list" class="panel-list"></ul>
@@ -477,13 +663,70 @@
     <button id="settings-tab-execution" data-settings-tab="execution" aria-controls="settings-execution" aria-pressed="false" type="button">执行与接力</button>
   </nav>
   <form id="settings-general" aria-labelledby="settings-tab-general">
+    <label class="preference-row" for="pref-chatSize">
+      <span>对话字号</span>
+      <select id="pref-chatSize"><option value="12">12 px</option><option value="14">14 px</option><option value="16">16 px</option><option value="18">18 px</option></select>
+    </label>
+    <label class="preference-row" for="pref-sendKey">
+      <span>发送快捷键<small>Shift+Enter 换行。</small></span>
+      <select id="pref-sendKey"><option value="ctrl">Ctrl+Enter</option><option value="enter">Enter</option></select>
+    </label>
+    <label class="preference-row" for="pref-suggestions">
+      <span>下一步建议<small>关闭后停止生成新建议。</small></span>
+      <select id="pref-suggestions"><option value="true">开启</option><option value="false">关闭</option></select>
+    </label>
     <label class="preference-row" for="settings-collapse-steps">
       <span>已结束接力的步骤<small>运行中、暂停和等你确认的接力仍会展开。</small></span>
       <select id="settings-collapse-steps"><option value="false">默认展开</option><option value="true">默认收起</option></select>
     </label>
+    <details><summary>新任务预设</summary>
+    <label class="preference-row" for="pref-presetAgent">
+      <span>预选 Agent<small>点击「新任务」时填入空白输入框，保留已有草稿。</small></span>
+      <select id="pref-presetAgent"><option value="">手动选择</option><option value="Codex">Codex</option><option value="Claude">Claude</option><option value="DSH">DSH</option><option value="Antigravity">Antigravity</option><option value="GrokBot">GrokBot</option></select>
+    </label>
+    <label class="preference-row" for="pref-presetTask">
+      <span>任务预设<small>发送前可编辑。使用预设时默认只读。</small></span>
+      <select id="pref-presetTask"><option value="">留空</option><option value="plan">制定计划</option><option value="review">审查改动</option><option value="test">验证测试</option></select>
+    </label>
+    </details>
+    <details><summary>终端与浏览器</summary>
+    <label class="preference-row" for="pref-terminalSize">
+      <span>终端字号</span>
+      <select id="pref-terminalSize"><option value="12">12 px</option><option value="13">13 px</option><option value="14">14 px</option><option value="16">16 px</option><option value="18">18 px</option></select>
+    </label>
+    <label class="preference-row" for="pref-terminalLines">
+      <span>终端回滚行数</span>
+      <select id="pref-terminalLines"><option value="500">500</option><option value="2000">2000</option><option value="5000">5000</option><option value="10000">10000</option></select>
+    </label>
+    <label class="preference-row" for="pref-previewZoom">
+      <span>浏览器预览缩放</span>
+      <select id="pref-previewZoom"><option value="80">80%</option><option value="90">90%</option><option value="100">100%</option><option value="110">110%</option><option value="125">125%</option><option value="150">150%</option></select>
+    </label>
+    </details>
     <div class="actions settings-actions"><button class="secondary" type="submit">保存</button><small role="status"></small></div>
+    <details id="personal">
+      <summary>跨项目个人偏好</summary>
+      <p class="muted">只共享你选中的表达习惯。清空并确认后，后续派活将停止带入。项目内容、账号和权限保持独立。</p>
+      <div id="personal-options"></div>
+      <div class="actions"><button class="secondary" type="button" id="personal-save" disabled>确认共享所选偏好</button>
+        <button class="secondary" type="button" id="personal-reset">清空选项</button></div>
+      <small id="personal-result" aria-live="polite"></small>
+    </details>
+    <p id="build-version" class="muted"></p>
+    <details id="release-panel">
+      <summary>程序更新与回退</summary>
+      <p id="release-info" class="muted"></p>
+      <p id="release-state" role="status" aria-live="polite"></p>
+      <div class="actions" id="release-actions"></div>
+      <small>只从本项目 GitHub 发布页获取正式版。切换前备份数据库，关闭全部窗口且任务空闲后执行。下次启动沿用原项目数据。回退会关闭自动更新。</small>
+    </details>
+    <details id="storage"><summary>版本与工作区占用</summary>
+      <p class="muted">逐项核对后才能清理。待确认、失败、暂停和未归档的目录会保留。文件大小为逻辑值。</p>
+      <p id="space-feedback" aria-live="polite"></p><div id="space-items"></div>
+    </details>
   </form>
   <section id="settings-agents" aria-labelledby="settings-tab-agents" hidden>
+    <button type="button" class="secondary" id="settings-project-kit">当前项目的技能与工具</button>
     <p id="agent-status" role="status"></p>
     <div class="agent-settings-grid">
       <ul id="agent-results" aria-label="Agent 列表"></ul>
@@ -505,20 +748,22 @@
 <script src="/assets/markdown-it.min.js"></script>
 <script>
   const get = id => document.getElementById(id)
-  const labels = { codex: 'Codex', claude: 'Claude Code', dsh: 'DeepSeek Harness', antigravity: 'Antigravity', grokbot: 'Grok Bot' }
-  const agentSymbols = { codex: '›_', claude: 'C', dsh: 'D', antigravity: 'A', grokbot: 'G' }
+  const labels = { codex: 'Codex', claude: 'Claude Code', dsh: 'DeepSeek Harness', antigravity: 'Antigravity', grokbot: 'Grok Bot', localtest:'独立测试', flow:'工作流' }
+  const agentSymbols = { codex: '›_', claude: 'C', dsh: 'D', antigravity: 'A', grokbot: 'G', localtest:'✓', flow:'◇' }
   const mentionPrefix = /^@(codex|claude(?:[ -]code)?|ds(?:[ -]?harness|h)|deepseek[ -]?harness|antigravity|agy|grok[ -]?bot)(?:\s+|$)/i
-  const statuses = { running: '处理中', done: '已完成', failed: '失败', interrupted: '已停止' }
+  const statuses = { paused:'待审批', running: '处理中', done: '已完成', failed: '失败', interrupted: '已停止' }
   const relayStatuses = { ...statuses, approval: '等待批准', stopping: '正在停止', queued: '等待上一棒', skipped: '未执行',
     waiting_external: '等待导入回复',
-    waiting: '等你确认', confirmed: '已确认', rejected: '未通过', paused: '可继续接力' }
+    waiting: '等你确认', confirmed: '已确认', rejected: '未通过', revised: '已交回返工', paused: '可继续接力' }
   let project, current, handoff, selectedRun, panelOpener, updating = false, refreshQueued = false, sending = false, todoVersion = ''
   let todoFilter = 'open', todoBack, todoSourceRequest
   let suggestionJob, dismissedSuggestion
   let editingConstraint, savingConstraint = false, constraintEpoch = 0
   let scanningAgents = false, verifyingAgents = false
   let agentRows = [], agentRead, agentDialogOpening, dispatchSignature, selectedAgent
-  let workbenchSettings = { defaultMode: 'review', collapseSteps: false, reworkLimit: 2 }
+  const preferenceDefaults = { chatSize:14, sendKey:'ctrl', suggestions:true, terminalSize:13, terminalLines:2000, previewZoom:100, presetAgent:'', presetTask:'' }
+  const preferenceEvents = window.BroadcastChannel ? new BroadcastChannel('relay-settings') : null
+  let workbenchSettings = { defaultMode: 'review', collapseSteps: false, reworkLimit: 2, ...preferenceDefaults }
   let settingsRead, settingsSaving = false, composerModeChosen = false
   let editingWorkflow, runDetailEdits, runDetailId
   let gitReviewView
@@ -726,24 +971,75 @@
     }
     return list
   }
+  function contextSummary(usage) {
+    const units = n => n.toLocaleString('zh-CN')
+    return [
+      [usage.model, usage.source, usage.capacity && units(usage.capacity)+' tokens'].filter(Boolean).join(' · '),
+      '项目资料 '+units(usage.bytes)+' 字节 + 任务 '+units(usage.taskBytes)+' 字节 / 参考预算 '+units(usage.limit)+' 字节',
+      '按文本字节估算，不含工具、系统提示和模型已有会话，不代表实际计费。',
+      usage.allowRead && '已允许接手方按需补读运行 #'+usage.allowRead+' 一次',
+      usage.protectedOverrun && '超出参考预算 '+units(usage.protectedOverrun)+' 字节，保留必要内容，已停止添加可选资料。',
+      '带入 · '+(usage.included.join('，') || '无'),
+      '省略 · '+(usage.omitted.join('\n') || '无'),
+      '需要补读时，在任务中写「运行 #编号 原文末尾」或「运行 #编号 原文从第 12001 字开始」。'
+    ].filter(Boolean).join('\n')
+  }
+  function browserEvidence(id,proof) {
+    const box=element('div',null,'browser-evidence')
+    const state={done:'通过',failed:'失败',declined:'未批准',cancelled:'已停止'}[proof.state]||'未完成'
+    box.append(element('strong','网页验收 · '+state))
+    if(proof.url)box.append(element('p',proof.url,'muted'))
+    const steps=element('ol')
+    for(const step of proof.steps)steps.append(element('li',step.label+' · '+({done:'通过',failed:'失败',pending:'未执行',running:'执行中'}[step.state]||'')))
+    if(proof.steps.length)box.append(steps)
+    if(proof.error)box.append(element('p',proof.error,'error'))
+    if(proof.captured) {
+      const photo=element('img')
+      photo.alt='运行 #'+id+' 的网页验收截图'
+      photo.src='/api/browser-proof?project='+project.id+'&id='+id
+      const open=button('查看大图',()=>{
+        const dialog=element('dialog',null,'proof-view')
+        dialog.append(button('关闭',()=>dialog.close(),'secondary'),photo.cloneNode())
+        document.body.append(dialog)
+        dialog.onclose=()=>dialog.remove()
+        dialog.showModal()
+      },'secondary')
+      box.append(photo,open)
+    }
+    if(proof.errors.length)box.append(element('strong','控制台及脚本错误'),element('pre',proof.errors.join('\n')))
+    else if(proof.captured)box.append(element('p','未记录到控制台或脚本错误。','muted'))
+    return box
+  }
+
   function renderRunDetail(run) {
     const detail = get('run-detail')
     const failureOutput = run.status === 'failed' ? run.output : ''
     const editFiles = runDetailId === run.id ? runDetailEdits : run.edits
-    const items = [labels[run.agent] + ' · #' + run.id, runStatus(run), run.task, run.progress, run.error, run.context, run.report, run.route, editFiles,
+    const items = [labels[run.agent] + ' · #' + run.id, runStatus(run), run.task, run.progress, run.error, run.context, run.contextUsage, run.report, run.route, editFiles,
       run.status === 'running' ? '' : run.output]
     const signature = JSON.stringify(items)
     if (detail.dataset.signature === signature) return
     detail.dataset.signature = signature
     detail.replaceChildren(
       element('strong', items[0]),
-      element('p', runStatus(run) + ' · ' + (run.mode === 'write' ? '允许修改' : '只读审查'), 'muted'),
+      element('p', runStatus(run) + ' · ' + (run.agent==='flow'?'流程节点':run.agent==='localtest' ? '本机执行完整测试' : run.mode === 'write' ? '允许修改' : '只读审查'), 'muted'),
       element('p', run.task, 'output'),
     )
     if (run.route) detail.insertBefore(element('p', [run.route.label, run.route.model].filter(Boolean).join(' · '), 'muted'), detail.lastChild)
+    const protocol=run.protocol || run.report?.protocol
+    if(protocol) {
+      const sessionNames={new:'新会话',forked:'独立分支',loaded:'载入原会话',resumed:'恢复原会话',restarted:'重新建立会话'}
+      const sessions=protocol.sessions.map(key=>sessionNames[key]).join(' → ')
+      const actions=protocol.accepted + protocol.denied
+      const meta=[protocol.transport==='desktop'?'桌面交接':sessions,
+        protocol.progressCount>0 && '进度更新 '+protocol.progressCount+' 次',
+        actions>0 && '工具请求 · 同意 '+protocol.accepted+' 次，拒绝或过期 '+protocol.denied+' 次'].filter(Boolean)
+      if(meta.length) detail.append(element('p',meta.join(' · '),'muted'))
+    }
+    if(run.report?.browser)detail.append(browserEvidence(run.id,run.report.browser))
     if (run.progress) detail.append(element('pre', run.progress))
     if (run.error) detail.append(element('p', run.error, 'error'))
-    if (run.status === 'failed') detail.append(agentSettingsButton(run.agent))
+    if (run.status === 'failed' && !run.report?.browser && !['flow','localtest'].includes(run.agent)) detail.append(agentSettingsButton(run.agent))
     if (failureOutput) {
       const log = element('details')
       log.open = true
@@ -778,6 +1074,12 @@
       original.append(element('summary', '原始回复'), element('pre', run.output))
       detail.append(original)
     }
+    if (run.contextUsage) {
+      const usage = element('details')
+      usage.id = 'run-context-usage'
+      usage.append(element('summary','上下文用量 · 带入与省略'),element('pre',contextSummary(run.contextUsage)))
+      detail.append(usage)
+    }
     if (run.context) {
       let entries = []
       try { entries = JSON.parse(run.context) } catch {}
@@ -795,9 +1097,25 @@
         const recalled = element('details')
         recalled.open = true
         recalled.append(element('summary', '找到的项目记忆'), memoryResults(hits, false))
+        const usage = run.report?.memoryUsage
+        if (usage) {
+          const ids = list => list.map(id => '#' + id).join('、')
+          recalled.append(element('p', '已发送长期记忆 ' + ids(usage.sent) + ' · ' +
+            (usage.reported?.length ? 'Agent 声明使用 ' + ids(usage.reported) : usage.reported ? 'Agent 未引用' : '未报告引用'), 'muted'))
+        }
+        const audit = run.report?.citationAudit
+        if (audit) {
+          const names = { todo:'待办',run:'运行',session:'会话' }
+          const refs = audit.verified.map(ref => '记忆 #' + ref.id + ' v' + ref.version + ' · ' + names[ref.kind] + ' #' + ref.source)
+          recalled.append(element('p', (refs.length ? '原文和来源核对通过 · ' + refs.join('、') :
+            audit.supplied ? '无可核对的来源' : '未提交结构化来源') +
+            (audit.invalid ? ' · ' + audit.invalid + ' 条未通过' : ''), 'muted'))
+        }
         detail.append(recalled)
       }
       const context = element('details')
+      const omitted = entries.find(entry => entry.openTodos)?.omittedTodos
+      if (omitted) detail.append(element('p', '本轮未带入 ' + omitted + ' 条未完成待办，可固定待办或指定编号。', 'muted'))
       context.append(element('summary', '发送的项目上下文'), element('pre', run.context))
       detail.append(context)
     }
@@ -819,8 +1137,13 @@
     }
   })
 
+  const paneParams=new URLSearchParams(location.hash.slice(1))
+  const splitPane=window.chrome?.webview && /^[a-f0-9]{32}$/.test(paneParams.get('pane')) ? paneParams.get('pane') : ''
+  const panePrefix=splitPane?'split:'+splitPane+':':''
+  const projectKey=panePrefix+'workbench-project'
+  const taskKey=panePrefix+'workbench-position'
   function projectViewKey(item) {
-    return 'workbench-view:' + item.id + ':' + item.cwd
+    return panePrefix+'workbench-view:' + item.id + ':' + item.cwd
   }
 
   function projectView(item) {
@@ -864,12 +1187,13 @@
     persistProjectView(project, view)
   }
 
-  async function selectProject(item) {
+  async function selectProject(item, { restoreRecords = true } = {}) {
     if (project?.id === item.id) { showNavigation(false); return }
     if (!closeWorkflowPage()) return
     rememberProjectView()
     closeGitReview()
     closeRecords()
+    resetDelegation(true)
     project = item
     current = null
     newTaskOpen = false
@@ -905,8 +1229,8 @@
     renderTodos([])
     renderConstraints([])
     restoreComposerDraft(view.draft)
-    try { localStorage.setItem('workbench-project', item.id) } catch {}
-    if (view.records.open) void openHistory()
+    try { localStorage.setItem(projectKey, item.id) } catch {}
+    if (restoreRecords && view.records.open) void openHistory()
     await refresh()
     if (project?.id === item.id) scrollBottom()
   }
@@ -958,7 +1282,7 @@
       return enable
     }))
     if (!data.records.length) {
-      cards.replaceChildren(element('li', '启用后，在外部 Codex 或 Claude Code 提交任务时会出现在这里。', 'muted'))
+      cards.replaceChildren(element('li', get('external-native').checked ? '近 30 分钟暂无可识别的外部会话事件。' : get('external-local').checked ? '当前项目近 30 分钟暂无外部会话事件。' : '勾选只读发现，或启用外部任务通知。', 'muted'))
       return
     }
     cards.replaceChildren(...data.records.map(record => {
@@ -981,18 +1305,160 @@
           await selectProject(selected)
         } catch (error) { status.textContent = error.message }
       }, 'secondary')
-      actions.append(open, add)
+      if (record.history) actions.append(button('查看会话', () => {
+        get('external-task-dialog').close()
+        void openSessions(record.history)
+      }, 'secondary'), add)
+      else actions.append(open, add)
       item.append(actions)
       return item
     }))
+  }
+
+  let sessionsUI, learningUI
+  async function learnDialog(session) {
+    try {
+      const { connectLearning } = await import('/assets/conversation-learning-ui.mjs')
+      learningUI ??= connectLearning({ api, labels, async showResult(result) {
+        const owner = result.project
+        if (get('session-dialog').open) get('session-dialog').close()
+        if (project?.id !== owner.id) {
+          await projectList()
+          await selectProject(owner,{restoreRecords:false})
+        }
+        if (project?.id !== owner.id) return
+        await refresh()
+        await openHistory('memory')
+        const extra = [result.skipped && ('跳过已有或已处理的内容 ' + result.skipped + ' 条'),
+          result.oversized && (result.oversized + ' 条会话跳过了超长记录'),result.truncated && '仅整理前 200 种不同内容'].filter(Boolean)
+        get('learn-result').textContent = ['已整理 ' + result.sessions + ' 条会话、' + result.runs + ' 次运行',
+          '新增 ' + result.note + ' 条记忆候选、' + result.constraint + ' 条约束候选',...extra].join('，') + '。'
+        get('learn-result').scrollIntoView({block:'nearest'})
+      } })
+      await learningUI.open(session ? {session} : {project:project.id})
+    } catch (error) { get('status').textContent = error.message }
+  }
+  get('learn-history').onclick = () => learnDialog()
+  async function openSessions(id) {
+    try {
+      const { connectSessionHistory } = await import('/assets/session-history-ui.mjs')
+      sessionsUI ??= connectSessionHistory({ api, labels, projectName, canLeave: closeWorkflowPage, learnDialog,
+        async opened(result) {
+          hidePanel()
+          await projectList()
+          await selectProject(result.project, { restoreRecords: false })
+          if (project?.id !== result.project.id) return
+          closeGitReview()
+          closeRecords()
+          if (newTaskOpen) returnToConversation()
+          await refresh()
+          if (result.id) scrollBottom()
+          else {
+            selectTodoFilter('open')
+            showPanel(null, get('todo-toggle'))
+            get('todo-error').textContent = result.skipped ? '已加入 ' + result.added + ' 条，跳过 ' + result.skipped + ' 条已有或已删除的待办。' : ''
+          }
+        },
+      })
+      await sessionsUI.show(id)
+    } catch (error) { get('status').textContent = error.message }
+  }
+  get('session-toggle').onclick = () => openSessions()
+  const resourcePanel=get('project-resources')
+  let resourceTimer,resourceRead=0
+  async function refreshResources(action='read'){
+    clearTimeout(resourceTimer)
+    const id=project?.id, token=++resourceRead
+    const toggle=get('resource-toggle'), timeout=get('resource-timeout'), state=get('resource-status')
+    if(!id||!get('task-center').open||!resourcePanel.open)return
+    if(action!=='read')toggle.disabled=timeout.disabled=true
+    try {
+      const data=await api('agent-resources',{project:id,action,minutes:Number(timeout.value)})
+      if(project?.id!==id||token!==resourceRead)return
+      timeout.disabled=false
+      if(document.activeElement!==timeout)timeout.value=String(data.minutes)
+      toggle.disabled=data.busy
+      toggle.textContent=data.sleeping?'唤醒':'立即休眠'
+      toggle.onclick=()=>refreshResources(data.sleeping?'wake':'sleep')
+      state.textContent=projectName(project.cwd)+' · '+(data.busy?'运行中':data.sleeping?'已休眠':'空闲')+' · '+data.processes.length+' 个主进程'
+      const sessions={new:'新会话',resumed:'已恢复会话',loaded:'已加载会话',restarted:'会话已重建',forked:'已分支'}
+      get('resource-rows').replaceChildren(...data.recent.map(row=>{
+        const child=data.processes.find(item=>item.run===row.id)
+        const usage=child ? 'PID '+child.pid+' · '+(child.bytes==null?'采样中':(child.bytes/1048576).toFixed(1)+' MB')+
+          (child.cpuMs==null?'':' · 累计 CPU '+(child.cpuMs/1000).toFixed(1)+' 秒')
+          : row.status==='running'?'等待进程':sessions[row.method]||'无会话回执'
+        return element('p',labels[row.agent]+' #'+row.id+' · '+usage)
+      }))
+    } catch(error) {if(token===resourceRead){state.textContent=error.message;toggle.disabled=timeout.disabled=true}}
+    finally {if(token===resourceRead&&resourcePanel.open&&get('task-center').open)resourceTimer=setTimeout(()=>refreshResources(),3000)}
+  }
+  resourcePanel.ontoggle=()=>refreshResources()
+  get('resource-timeout').onchange=()=>refreshResources('timer')
+  get('task-center').addEventListener('close',()=>{
+    resourcePanel.open=false
+    clearTimeout(resourceTimer)
+    resourceRead++
+  })
+  let taskCenter
+  get('task-center-toggle').onclick = async () => {
+    try {
+      const { connectTaskCenter } = await import('/assets/task-center-ui.mjs')
+      taskCenter ??= connectTaskCenter({ api, labels, projectName, open: openCenterTask })
+      resourcePanel.hidden=!project
+      get('resource-rows').replaceChildren()
+      get('resource-status').textContent=''
+      get('resource-toggle').disabled=get('resource-timeout').disabled=true
+      taskCenter.show()
+    } catch (error) { get('status').textContent = error.message }
+  }
+
+  get('open-notices').onclick=async()=>{
+    const {notices}=await import('/assets/project-kit-ui.mjs')
+    await notices({api,projectName,open:openCenterTask})
+  }
+
+  async function openCenterTask(item) {
+    if (!closeWorkflowPage()) return
+    get('task-center').close()
+    hidePanel()
+    await selectProject({ id: item.project, cwd: item.cwd }, { restoreRecords: false })
+    if (project?.id !== item.project) return
+    closeGitReview()
+    closeRecords()
+    if (newTaskOpen) returnToConversation()
+    const opener = get('task-center-toggle')
+    if (item.target === 'todo') {
+      showPanel(null,opener)
+      const check=get('todo-'+item.id)
+      if(!check)return void (get('todo-error').textContent='这条待办已删除。')
+      selectTodoFilter(check.checked?'done':'open')
+      check.scrollIntoView({block:'nearest'})
+      check.focus({preventScroll:true})
+      return
+    }
+    if (item.target === 'review') {
+      return showGitReview({ id: item.id, name: item.title, status: item.status }, opener)
+    }
+    if (item.target === 'canvas') return showWorkflowCanvas(undefined, item.id, item.title, item.stage)
+    if (item.target === 'report') return openReportPage(item.id)
+    const run = await projectRun(item.project, item.run ?? item.id)
+    if (project?.id !== item.project) return
+    get('run-' + run.id)?.scrollIntoView({ block: 'nearest' })
+    showPanel(run, opener)
   }
 
   async function refreshExternalTasks() {
     if (externalChecking) return
     externalChecking = true
     try {
-      const result = await api('external-tasks')
-      if (get('external-task-dialog').open) renderExternalTasks(result)
+      const local = get('external-local').checked
+      const id = project?.id
+      const native=get('external-native').checked
+      const params=new URLSearchParams()
+      if(local&&id)params.set('project',id)
+      if(native)params.set('native','1')
+      const result=await api('external-tasks?'+params)
+      if (get('external-task-dialog').open && native===get('external-native').checked && local === get('external-local').checked && project?.id === id) renderExternalTasks(result)
     } catch (error) { get('external-task-status').textContent = error.message }
     finally { externalChecking = false }
   }
@@ -1004,7 +1470,19 @@
     externalPoll = setInterval(refreshExternalTasks, 3000)
   }
   get('external-task-close').onclick = () => get('external-task-dialog').close()
-  get('external-task-dialog').onclose = () => clearInterval(externalPoll)
+  get('external-native').onchange = get('external-local').onchange = () => {
+    clearInterval(externalPoll)
+    externalPoll = setInterval(refreshExternalTasks, get('external-local').checked || get('external-native').checked ? 850 : 3000)
+    get('external-task-list').replaceChildren()
+    externalSignature = null
+    void refreshExternalTasks()
+  }
+  get('external-task-dialog').onclose = () => {
+    clearInterval(externalPoll)
+    get('external-local').checked = get('external-native').checked = false
+    get('external-task-list').replaceChildren()
+    externalSignature = null
+  }
   const agentGuides = {
     codex: 'https://learn.chatgpt.com/docs/codex/cli',
     claude: 'https://code.claude.com/docs/en/setup',
@@ -1077,8 +1555,8 @@
     return button('查看 Agent 设置', () => openAgentSetup(agent), 'secondary')
   }
 
-  const connectionStatuses = { verified: '连接验证通过', failed: '连接验证失败', unverified: '连接未验证', manual: '在桌面端发送与回复' }
-  const agentStatusIcons = { verified: '✓', failed: '!', unverified: '○', manual: '↗', missing: '–' }
+  const connectionStatuses = { recent: '最近任务成功', issue: '最近任务连接失败', verified: '连接验证通过', failed: '连接验证失败', unverified: '连接未验证', manual: '在桌面端发送与回复' }
+  const agentStatusIcons = { recent:'✓', issue:'!', verified: '✓', failed: '!', unverified: '○', manual: '↗', missing: '–' }
 
   function renderAgentSetup(rows) {
     agentRows = rows
@@ -1126,7 +1604,7 @@
     const title = element('h3', agent.label)
     title.id = 'agent-detail-title'
     const state = launcher.available ? connection.status : 'missing'
-    const status = state === 'verified' ? '连接正常' : connectionStatuses[state] || '未找到可用启动程序'
+    const status = connectionStatuses[state] || '未找到可用启动程序'
     const caption = route.id === 'native' && agent.agent !== 'grokbot' ? '本机 CLI' : route.label
     const overview = element('div', null, 'agent-setting-overview')
     const currentConnection = element('p', caption + ' · ' + status)
@@ -1138,7 +1616,8 @@
     const summary = explanation.length <= 90 ? explanation : explanation.slice(0, 90) + '…'
     const reset = savedReset?.replace(/。$/, '') || connection.resetAt
     if (state === 'failed' && summary) currentConnection.append(element('span', summary, 'error'))
-    if (reset) currentConnection.append(element('span', '重置时间 ' + reset, 'muted'))
+    if (reset) currentConnection.append(element('span',
+      (Date.parse(reset) <= Date.now() ? '上次重置时间已过，仍待验证 · ' : '重置时间 ') + reset, 'muted'))
 
     const advanced = element('details')
     advanced.id = 'agent-advanced'
@@ -1149,15 +1628,83 @@
     const model = agent.agent === 'grokbot' ? '由 Grok Bot 桌面应用决定' :
       route.model || (route.id === 'native' ? '由本机 CLI 配置决定（未报告具体模型）' : '当前路由未提供有效模型')
     const version = agent.file === launcher.file ? agent.version : null
-    const checked = connection.checked && new Date(connection.checked.replace(' ', 'T') + 'Z')
+    const verify = connection.verification || connection
+    const checked = verify.checked && new Date(verify.checked.replace(' ', 'T') + 'Z')
+    const recent = connection.latest
+    if (recent) {
+      const time = new Date(recent.created.replace(' ','T')+'Z').toLocaleString('zh-CN')
+      const outcome = recent.status === 'done' ? '成功' : recent.code ? '连接失败 · ' + recent.code : '任务失败'
+      overview.append(element('p','最近任务 #' + recent.id + ' · ' + outcome + ' · ' + time,'muted'))
+    }
     const checkTime = checked && Number.isFinite(checked.getTime()) ? checked.toLocaleString('zh-CN') : ''
     for (const [name, value] of [
       ['启动路径', launcher.file || '未找到'], ['路由', route.label], ['模型', model],
-      ['当前版本', version], ['上次验证', checkTime], ['测试记录', tests[agent.tests]],
+      ['当前版本', version], ['上次主动验证', checkTime && (checkTime + ' · ' + connectionStatuses[verify.status])],
+      ['当时的提示', verify.checked && verify.message], ['测试记录', tests[agent.tests]],
     ]) {
       if (value) info.append(element('dt', name, 'muted'), element('dd', value))
     }
     advanced.append(info)
+    if(agent.modelPreference){
+      const input=element('input')
+      input.id='agent-model-id'
+      input.value=agent.modelPreference.value
+      input.maxLength=120
+      input.autocomplete='off'
+      input.placeholder='留空沿用原配置'
+      const row=element('label','指定模型 ID','agent-setting-row')
+      row.append(input)
+      const check=element('input')
+      check.type='checkbox'
+      check.id='agent-model-confirm'
+      const label=element('label')
+      label.append(check,' 确认对所有项目使用此设置')
+      const save=button('保存模型',async()=>{
+        if(!check.checked)return
+        save.disabled=true
+        try {
+          const rows=await api('agents/model',{agent:agent.agent,version:agent.modelPreference.version,model:input.value.trim(),confirm:true})
+          renderAgentSetup(rows)
+          get('agent-status').textContent='已保存。可手动验证当前连接。'
+        } catch(error) {get('agent-status').textContent=error.message;save.disabled=false}
+      },'secondary')
+      save.id='save-agent-model'
+      save.disabled=true
+      check.onchange=()=>{save.disabled=!check.checked}
+      input.oninput=()=>{check.checked=false;save.disabled=true}
+      const hint=element('p','仅对当前路由生效。更换模型可能影响费用，已有接力需恢复原配置才能继续。保存不会发送请求。','muted')
+      const actions=element('div',null,'actions')
+      actions.append(label,save)
+      advanced.append(row,hint,actions)
+    }
+    const profile=agent.contextProfile
+    if(profile) {
+      const row=element('label','模型上下文容量（tokens）','agent-setting-row')
+      const input=element('input')
+      input.id='agent-context-capacity'
+      input.type='number'
+      input.min=4096
+      input.max=10000000
+      input.value=profile.manual || ''
+      input.placeholder=profile.capacity || '自动'
+      row.append(input)
+      const save=element('button','保存容量')
+      save.id='save-context-capacity'
+      save.type='button'
+      save.onclick=async()=>{
+        if(!input.reportValidity()) return
+        save.disabled=true
+        try {
+          const rows=await api('agents/context',{agent:agent.agent,key:profile.key,capacity:input.value===''?null:input.valueAsNumber})
+          renderAgentSetup(rows)
+          get('agent-advanced').open=true
+          get('agent-status').textContent='已保存上下文容量'
+          if(handoff?.context) updateHandoffPreview()
+        } catch(error) { get('agent-status').textContent=error.message }
+        finally { save.disabled=false }
+      }
+      advanced.append(row,element('p',[profile.model,profile.source,'任务与项目资料参考预算 '+profile.limit.toLocaleString('zh-CN')+' 字节，留空恢复自动'].filter(Boolean).join(' · '),'muted'),save)
+    }
     if (summary !== explanation || (message && state !== 'failed')) advanced.append(element('p', message, 'output'))
     if (agent.status === 'unverified') advanced.append(element('p', '启动验证未通过', 'muted'))
     if (agent.previousSaved) advanced.append(element('p', '已保留上次配置', 'muted'))
@@ -1194,7 +1741,7 @@
       }, 'secondary'))
     } else if (state !== 'manual') {
       const needsCheck = state === 'unverified' || (state === 'failed' && !['monthly_quota', 'quota', 'rate'].includes(connection.code))
-      const verify = button(needsCheck ? '验证连接' : '重新验证连接', () => verifyAgentConnections(agent.agent), 'secondary')
+      const verify = button(connection.paused ? '验证原连接并解除暂停' : needsCheck ? '验证连接' : '重新验证连接', () => verifyAgentConnections(agent.agent), 'secondary')
       verify.id = 'agent-verify-current'
       verify.setAttribute('data-verify-agent', '')
       if (needsCheck) overview.append(verify)
@@ -1262,7 +1809,7 @@
     const status = get('agent-status')
     status.textContent = agent ? '正在验证 ' + labels[agent] + ' 的当前连接…' : '正在向各 Agent 发送最小连接验证请求…'
     try {
-      const rows = await api('agents/verify', agent ? { agent } : {})
+      const rows = await api('agents/verify', agent ? { agent,project:project?.id } : {})
       renderAgentSetup(rows)
       if (!agent) status.textContent = `${rows.filter(row => row.connection.status === 'verified').length}/${rows.length} 个 Agent 连接验证通过`
       else if (get('agent-detail').dataset.agent === agent) status.textContent = ''
@@ -1285,6 +1832,8 @@
       item.append(element('h3', card.agent ? card.agent + ' · ' + card.name : card.name))
       const detail = element('details')
       detail.append(element('summary', '额度详情'))
+      if (card.identity) item.append(element('p', card.identity, 'muted'))
+      if (card.routeInfo) item.append(element('p', card.routeInfo, 'muted'))
       if (card.updatedAt) detail.append(element('p', '查询于 ' + quotaDate.format(new Date(card.updatedAt)), 'muted'))
       if (card.message) (card.rows.length ? detail : item).append(element('p', card.message, 'muted'))
       const facts = element('dl')
@@ -1309,7 +1858,8 @@
             value.append(...data.details.map(detail => element('div', detail)))
           } else value.textContent = data.value === 'Not reported' ? '未报告' : data.value
         }
-        if (data.resetAt) row.append(element('dd', '重置于 ' + quotaDate.format(new Date(data.resetAt)), 'quota-reset'))
+        if (data.resetAt) row.append(element('dd', (Date.parse(data.resetAt) <= Date.now() ? '上次返回的重置时间已过 · ' : '重置于 ') +
+          quotaDate.format(new Date(data.resetAt)), 'quota-reset'))
         facts.append(row)
       }
       if (card.rows.length) item.append(facts)
@@ -1344,7 +1894,12 @@
 
   function applyWorkbenchSettings(value) {
     const collapseChanged = workbenchSettings.collapseSteps !== value.collapseSteps
-    workbenchSettings = value
+    const suggestionsChanged = workbenchSettings.suggestions !== (value.suggestions ?? true)
+    workbenchSettings = { ...preferenceDefaults, ...value }
+    document.documentElement.style.setProperty('--chat-size',workbenchSettings.chatSize+'px')
+    get('send').title = workbenchSettings.sendKey === 'enter' ? '发送 · Enter' : '发送 · Ctrl+Enter'
+    window.dispatchEvent(new Event('relay-tool-settings'))
+    if (suggestionsChanged) refreshSuggestion()
     if (!get('message').value.trim() && !handoff && !composerModeChosen) {
       get('mode').value = value.defaultMode
       syncComposer()
@@ -1359,6 +1914,7 @@
     return settingsRead
   }
 
+  preferenceEvents?.addEventListener('message',()=>{ void readWorkbenchSettings().catch(()=>{}) })
   function showSettingsTab(tab) {
     for (const control of settingsTabs) {
       const selected = control.dataset.settingsTab === tab
@@ -1367,6 +1923,7 @@
     }
     get('agent-more').open = false
     get('agent-more').hidden = tab !== 'agents'
+    get('settings-project-kit').hidden=!project
   }
 
   const settingsForms = [get('settings-general'), get('settings-execution')]
@@ -1374,16 +1931,159 @@
   function lockSettingsForms(locked) {
     for (const form of settingsForms) for (const control of form.elements) control.disabled = locked
   }
+  let personalVersion, personalRequest = 0
+  function showPersonal(value) {
+    personalVersion = value.revision
+    get('personal-options').replaceChildren(...value.options.map(({key,label,values}) => {
+      const row = element('label',null,'preference-row')
+      const select = element('select')
+      select.name = key
+      select.add(new Option('不共享',''))
+      for (const [id, text] of Object.entries(values)) select.add(new Option(text,id))
+      select.value = value.choices[key] || ''
+      row.append(element('span',label),select)
+      return row
+    }))
+    get('personal-result').textContent = value.text.length ? '当前共享 ' + value.text.length + ' 项' : '尚未共享任何偏好'
+    get('personal-save').disabled = false
+  }
+  get('personal').ontoggle = async () => {
+    const request = ++personalRequest
+    personalVersion = null
+    get('personal-save').disabled = true
+    get('personal-options').replaceChildren()
+    if (!get('personal').open) return
+    try {
+      const settings = await api('personal-preferences')
+      if (request === personalRequest) showPersonal(settings)
+    } catch (error) { get('personal-result').textContent = error.message }
+  }
+  get('personal-reset').onclick = () => {
+    for (const select of get('personal-options').querySelectorAll('select')) select.value = ''
+    get('personal-result').textContent = '确认后停止共享所有偏好'
+  }
+  get('personal-save').onclick = async () => {
+    if (personalVersion == null) return
+    const choices = {}
+    for (const select of get('personal-options').querySelectorAll('select')) if (select.value) choices[select.name] = select.value
+    const request = ++personalRequest
+    get('personal-save').disabled = true
+    try {
+      const result = await api('personal-preferences',{choices,revision:personalVersion,confirm:true})
+      if (request === personalRequest) showPersonal(result)
+    } catch (error) {
+      get('personal-result').textContent = error.message
+      get('personal-save').disabled = false
+    }
+  }
+  let storageRequest = 0
+  async function showStorage() {
+    const request = ++storageRequest
+    const status = get('space-feedback')
+    const list = get('space-items')
+    list.replaceChildren()
+    status.textContent = '正在核对目录…'
+    try {
+      const overview = await api('storage?overview')
+      if (request !== storageRequest || !get('storage').open) return
+      for (const item of overview) {
+        const row = element('div', null, 'preference-row')
+        row.append(element('span',item.label),element('small',item.reason || '核对中'))
+        list.append(row)
+      }
+      status.textContent = '正在统计 ' + overview.length + ' 个目录的占用…'
+      const rows = await api('storage')
+      if (request !== storageRequest || !get('storage').open) return
+      list.replaceChildren()
+      status.textContent = rows.length ? '' : '当前没有可查看的版本或工作区。'
+      for (const item of rows) {
+        const line = element('div', null, 'preference-row')
+        const size = item.bytes == null ? '' : ' · ' + (item.bytes / 1048576).toFixed(1) + ' MB'
+        line.append(element('span', item.label + size))
+        if (item.reason) line.append(element('small', item.reason))
+        else {
+          const remove = button('清理', async () => {
+            if (remove.textContent === '清理') {
+              remove.textContent = '确认永久移除这个目录'
+              return
+            }
+            remove.disabled = true
+            try {
+              await api('storage', { id:item.id, bytes:item.bytes, confirm:true })
+              line.remove()
+              status.textContent = item.label + ' 已清理。'
+            } catch (error) { status.textContent = error.message; remove.disabled = false }
+          }, 'secondary')
+          line.append(remove)
+        }
+        list.append(line)
+      }
+    } catch (error) { status.textContent = error.message }
+  }
+  const releasePanel=get('release-panel')
+  let releaseRequest=0
+  async function renderRelease(request){
+    const token=++releaseRequest, actions=get('release-actions'), status=get('release-state')
+    actions.replaceChildren()
+    status.textContent=request?.action==='check'||request?.enabled?'正在核对发布版本并下载可用更新…':'正在读取…'
+    try {
+      const state=await api('release',request)
+      if(token!==releaseRequest||!releasePanel.open)return
+      if(!state.enabled){status.textContent='请从正式桌面程序打开版本管理。';return}
+      get('release-info').textContent='当前 '+state.version+' · 自动更新已'+(state.automatic?'开启':'关闭')+
+        (state.candidate?' · 新版 '+state.candidate+' · 提交 '+state.source.slice(0,10):'')+
+        (state.previous?' · 可回退至 '+state.previous:'')
+      status.textContent=state.queued ? '已安排'+(state.queued==='rollback'?'回退':'更新')+'，等待关闭全部窗口和任务结束。':state.message||''
+      const add=(text,action,data={})=>{
+        const control=button(text,()=>renderRelease({action,confirm:true,...data}),'secondary')
+        control.type='button'
+        control.dataset.release=action
+        actions.append(control)
+      }
+      if(state.checking){
+        status.textContent='正在检查和下载更新…'
+        setTimeout(()=>{if(releasePanel.open&&token===releaseRequest)renderRelease()},1500)
+      }else if(state.queued)add('取消切换并关闭自动更新','cancel')
+      else {
+        add('检查更新','check')
+        if(state.candidate)add('关闭后安装 '+state.candidate,'install',{sha256:state.sha256})
+        if(state.previous)add('关闭后回退至 '+state.previous,'rollback',{sha256:state.previousHash})
+        add(state.automatic?'关闭自动更新':'开启每日自动更新','auto',{enabled:!state.automatic})
+      }
+      if(state.backup){
+        const backup=element('details')
+        backup.append(element('summary','最近一次数据库备份'),element('small',state.backup))
+        actions.append(backup)
+      }
+    } catch(error){
+      if(token!==releaseRequest)return
+      status.textContent=error.message
+      const retry=button('重新读取',()=>renderRelease(),'secondary')
+      retry.type='button'
+      actions.append(retry)
+    }
+  }
+  releasePanel.ontoggle=()=>{if(releasePanel.open)renderRelease()}
+  get('storage').ontoggle = () => { if (get('storage').open) void showStorage() }
   async function openWorkbenchSettings(tab = 'general') {
     showSettingsTab(tab)
     const dialog = get('agent-dialog')
     if (dialog.open) return
     dialog.showModal()
+    get('storage').open = false
+    get('personal').open = false
+    releasePanel.open=false
+    api('instance').then(({bundle,sourceVersion}) => {
+      get('build-version').textContent = '版本 ' + bundle.slice(0,12) + ' · 源码 ' + sourceVersion.slice(0,10) +
+        (sourceVersion.endsWith('+local') ? ' + 本地改动' : '')
+      get('build-version').title = bundle + ' / ' + sourceVersion
+    }).catch(() => { get('build-version').textContent = '版本暂不可用' })
     if (settingsSaving) return
     lockSettingsForms(true)
     for (const form of settingsForms) settingsStatus(form).textContent = ''
     try {
       await readWorkbenchSettings()
+      for (const key of Object.keys(preferenceDefaults)) get('pref-'+key).value = String(workbenchSettings[key])
       get('settings-collapse-steps').value = String(workbenchSettings.collapseSteps)
       get('settings-default-mode').value = workbenchSettings.defaultMode
       get('settings-rework-limit').value = String(workbenchSettings.reworkLimit)
@@ -1406,10 +2106,15 @@
     const status = settingsStatus(form)
     status.textContent = '正在保存…'
     const changes = form.id === 'settings-general'
-      ? { collapseSteps: get('settings-collapse-steps').value === 'true' }
+      ? { collapseSteps: get('settings-collapse-steps').value === 'true',
+          ...Object.fromEntries(Object.entries(preferenceDefaults).map(([key,original])=>{
+            const value = get('pref-'+key).value
+            return [key, typeof original === 'number' ? Number(value) : typeof original === 'boolean' ? value === 'true' : value]
+          })) }
       : { defaultMode: get('settings-default-mode').value, reworkLimit: Number(get('settings-rework-limit').value) }
     try {
       applyWorkbenchSettings(await api('settings', changes))
+      preferenceEvents?.postMessage('saved')
       status.textContent = '已保存'
     } catch (error) { status.textContent = error.message }
     finally { settingsSaving = false; lockSettingsForms(false) }
@@ -1455,6 +2160,17 @@
     showNavigation(false)
     newTaskOpen = true
     resetBlankComposerMode()
+    if (!get('message').value && !handoff) {
+      const {presetAgent,presetTask} = workbenchSettings
+      const intro = { plan:'请列出实现步骤和需要确认的问题。', review:'请审查当前改动并列出问题与文件位置。', test:'请运行完整测试并报告失败用例和日志。' }[presetTask]
+      if (intro) {
+        get('mode').value = 'review'
+        composerModeChosen = true
+        get('message').value = intro
+        syncComposer()
+      }
+      if (presetAgent) mention(presetAgent)
+    }
     renderTaskStart()
     get('message').focus()
   }
@@ -1537,11 +2253,65 @@
     if (!data.summaries.length) host.append(element('p', '暂无历史摘要。', 'muted'))
   }
 
-  const memoryStatuses = { candidate: '待确认', active: '已生效', superseded: '已替换', rejected: '已忽略', deleted: '已删除', invalidated: '证据已失效' }
+  const memoryStatuses = { candidate: '待确认', active: '已生效', applied:'已转为约束', superseded: '已替换', rejected: '已忽略', deleted: '已删除', invalidated: '证据已失效', expired:'已过期' }
   const memoryKinds = { note: '项目记录', workflow: '接力经验', repair: '修复经验', efficiency: '效率经验' }
   let memoryForm = { action: 'create' }
   let memoryBusy = false
-  let memoryRowsKey
+  let memoryRowsKey, memoryInspection = 0
+  async function inspectMemory() {
+    const id=project?.id
+    const request=++memoryInspection
+    const status=get('memory-check-state')
+    const query=get('memory-question').value.trim()
+    const view=get('memory-insights')
+    const metrics=get('memory-metrics'), explain=get('memory-explain')
+    metrics.replaceChildren()
+    explain.replaceChildren()
+    if (!id || !view.open) return
+    status.textContent='正在读取本项目记录…'
+    try {
+      const result=await api('project-memory/insights',{project:id,query})
+      if(request!==memoryInspection || project?.id!==id || !view.open) return
+      const m=result.metrics
+      status.textContent=query ? '模拟检索命中 ' + result.decisions.filter(item=>item.selected).length + ' 条。未派活。' :
+        '统计已结束的运行。试查可查看每条记忆的入选或排除原因。'
+      const definitions=[
+        ['带入记忆的运行',m.sent,m.runs],['有声明使用的运行',m.declared,m.sent],
+        ['引用核对通过的运行',m.verified,m.audited],['跨 Agent 交接完成并核对通过',m.transferred,m.transfers],
+        ['带入记忆后已判定成功的任务',m.successfulTasks,m.tasks],
+      ]
+      for(const [label,count,total] of definitions) {
+        const line=element('div',null,'preference-row')
+        line.append(element('span', label),element('strong',total ? count+' / '+total+' · '+Math.round(count/total*100)+'%' : '暂无样本'))
+        metrics.append(line)
+      }
+      metrics.append(element('p','检测到错误引用的运行 '+m.invalid+' 次 · 声明使用但未完全核实 '+m.unverified+' 次 · 待确认任务 '+m.awaiting+' 个。','muted'),
+        element('small','按本项目统计。核对要求原文、版本和来源一致，旧运行缺少核对记录时不计入核对比例。任务按单次运行或整条接力计，排除未决和取消。声明来自 Agent，数据不能证明记忆导致任务成功。'))
+      const cards=result.decisions.length ? result.decisions : Object.keys(result.history).map(Number).reverse().map(id=>({id}))
+      for(const row of cards){
+        const group=element('details',null,'learn-proof')
+        const h=result.history[row.id]
+        group.append(element('summary', (row.reason ? (row.selected?'带入':'排除')+' · ' : '') + '记忆 #'+row.id+
+          (row.reason?' · '+row.reason:'')+' · '+(h?h.sent+' 次带入，'+h.verified+' 次核对通过':'无引用记录')))
+        const target=get('memory-entry-'+row.id)
+        if(target && row.status!=='deleted')group.append(button('查看版本和来源',()=>{
+          if(get('memory-archive').contains(target))get('memory-archive').parentElement.open=true
+          target.scrollIntoView({block:'center'});target.focus()
+        },'secondary'))
+        if(h) {
+          group.append(element('small','声明 '+h.declared+' 次，列出最近 '+h.recent.length+' 次记录，按运行当时状态显示。'))
+          for (const ref of h.recent) {
+            const label=(ref.handoff ? labels[ref.handoff]+' → ':'')+labels[ref.agent]+' #'+ref.run+
+              (ref.verified?' · 已核对':ref.declared?' · 仅声明使用':' · 仅带入')
+            group.append(runLink(ref.run,label,true))
+          }
+        }
+        explain.append(group)
+      }
+    } catch(error) { if(request===memoryInspection) status.textContent=error.message }
+  }
+  get('memory-insights').ontoggle=()=>void inspectMemory()
+  get('memory-check').onsubmit=event=>{event.preventDefault();void inspectMemory()}
 
   function editMemory(action, row, active = []) {
     const open = Boolean(action)
@@ -1553,6 +2323,8 @@
     get('memory-form-title').textContent = { create: '添加候选记忆', edit: '编辑候选记忆', revise: '修订生效记忆', merge: '填写合并后的记忆' }[action]
     get('memory-source').value = ''
     get('memory-kind').hidden = action !== 'create'
+    get('memory-target').hidden = !(action === 'edit' && row?.origin?.startsWith('conversation:'))
+    get('memory-target').value = row?.dialogue?.target || 'note'
     get('memory-kind').value = 'note'
     get('memory-source').hidden = get('memory-source-kind').hidden = action === 'edit'
     get('memory-cancel').hidden = !open
@@ -1563,7 +2335,7 @@
       option.value = item.id
       return option
     }))
-    if (open) get('memory-text').focus()
+    if (open) { get('memory-text').focus(); get('memory-text').scrollIntoView({block:'center'}) }
   }
 
   function renderProjectMemory(rows) {
@@ -1576,7 +2348,9 @@
       const item = element('li')
       item.id = 'memory-entry-' + row.id
       item.tabIndex = -1
-      item.append(element('strong', '#' + row.id + ' · 第 ' + row.version + ' 版 · ' + memoryStatuses[row.status] + ' · ' + memoryKinds[row.kind]))
+      const rule = row.dialogue?.target === 'constraint'
+      item.append(element('strong', '#' + row.id + ' · 第 ' + row.version + ' 版 · ' + memoryStatuses[row.status] + ' · ' +
+        (rule ? '项目约束' : row.dialogue && row.kind === 'note' ? '长期记忆' : memoryKinds[row.kind])))
       if (row.effective) {
         const date = new Date(row.effective.replace(' ', 'T') + 'Z')
         const time = element('time', ' · 生效于 ' + date.toLocaleString())
@@ -1584,11 +2358,33 @@
         item.append(time)
       }
       if (row.text) item.append(element('p', row.text, 'output'))
+      if (row.replacement) item.append(element('small', '已由记忆 #' + row.replacement + ' 替换'))
+      if (row.expires) item.append(element('small', '有效期至 ' + new Date(row.expires).toLocaleString()))
       if (row.note) item.append(element('p', row.note, 'muted'))
+      if (row.dialogue) {
+        const evidence = element('details',null,'learn-proof')
+        evidence.append(element('summary','查看来源原文（' + row.dialogue.proof.length + '）'))
+        for (const source of row.dialogue.proof) {
+          const line = element('div',null,'actions')
+          if (source.session) {
+            const link = element('button',labels[source.agent] + ' · ' + source.shortId,'secondary')
+            link.type = 'button'
+            link.onclick = () => openSessions(source.session)
+            line.append(link)
+          } else line.append(runLink(source.run,labels[source.agent] + ' · 运行 #' + source.run,true))
+          if (source.time) line.append(element('small',source.time.slice(0,10),'muted'))
+          if (source.modelSelected) line.append(element('small','Agent 选取 · 原句核对通过','muted'))
+          if (source.approval) line.append(element('small','用户回复「' + source.approval + '」','muted'))
+          evidence.append(line,element('p',source.quote))
+        }
+        item.append(evidence)
+      }
       if (row.base || row.merge_target) item.append(element('p', '前序版本 ' +
         [row.base, row.merge_target].filter(Boolean).map(id => '#' + id).join('、'), 'muted'))
-      if (row.sources.length) item.append(memoryResults(row.sources.map(source => ({ ...source, status: null }))))
-      else if (!row.origin) item.append(element('small', '手动添加'))
+      if (row.conflicts?.length) item.append(element('p', '可能与生效记忆 ' + row.conflicts.map(id => '#' + id).join('、') +
+        ' 冲突，请先核对数字和适用条件。', 'error'))
+      if (row.sources.length && !row.dialogue) item.append(memoryResults(row.sources.map(source => ({ ...source, status: null }))))
+      else if (!row.origin && !row.dialogue) item.append(element('small', '手动添加'))
       const actions = element('div', null, 'actions')
       const button = (text, handler) => {
         const control = element('button', text, 'secondary')
@@ -1599,11 +2395,28 @@
       }
       if (row.status === 'candidate') {
         button('编辑', () => editMemory('edit', row))
-        button('确认入库', () => saveProjectMemory({ action: 'accept', id: row.id }))
-        button('忽略', () => saveProjectMemory({ action: 'reject', id: row.id }))
+        if (!rule && row.conflicts.length) {
+          for (const id of row.conflicts) item.append(element('p','原文 #' + id + ' · ' + active.find(entry=>entry.id === id).text, 'output'))
+          const replace = button('用此条替换冲突版本', () => {
+            if (replace.textContent === '确认替换') return saveProjectMemory({ action:'accept',id:row.id,expected:row.text,replace:row.conflicts })
+            replace.textContent = '确认替换'
+          })
+          replace.onblur = () => { replace.textContent = '用此条替换冲突版本' }
+          button('保留原文，忽略此条', () => saveProjectMemory({action:'reject',id:row.id}))
+          item.append(element('small','两条适用范围不同时，请先编辑并写明适用条件。'))
+        } else {
+          button(rule ? '确认设为约束' : '确认入库', () => saveProjectMemory({ action: rule ? 'apply-constraint' : 'accept', id: row.id, expected:row.text }))
+          button('忽略', () => saveProjectMemory({ action: 'reject', id: row.id }))
+        }
       }
       if (row.status === 'active') {
         button('修订', () => editMemory('revise', row))
+        const period = element('select')
+        period.setAttribute('aria-label','记忆 #' + row.id + ' 有效期')
+        period.add(new Option('设置有效期',''))
+        for (const days of [7,30,90,0]) period.add(new Option(days ? '从今天起 ' + days + ' 天' : '取消到期时间',String(days)))
+        period.onchange = () => { if (period.value) saveProjectMemory({action:'lifetime',id:row.id,days:Number(period.value)}) }
+        actions.append(period)
         if (active.length > 1) button('合并', () => editMemory('merge', row, active))
         const remove = button('删除', () => {
           if (remove.textContent === '确认删除') return saveProjectMemory({ action: 'delete', id: row.id })
@@ -1611,6 +2424,7 @@
         })
         remove.onblur = () => { remove.textContent = '删除' }
       }
+      if (['expired','superseded'].includes(row.status)) button('恢复为候选', () => saveProjectMemory({action:'restore',id:row.id}))
       if (actions.childElementCount) item.append(actions)
       sections.get(sections.has(row.status) ? row.status : 'archive').push(item)
     }
@@ -1635,7 +2449,12 @@
       if (project.id !== id || !recordsOpen()) return
       editMemory()
       renderProjectMemory(rows)
-      if (['accept', 'delete'].includes(data.action)) {
+      if (get('memory-insights').open) void inspectMemory()
+      if (data.action === 'apply-constraint') {
+        await refresh()
+        get('learn-result').textContent = '已加入「项目约束」，后续派活会带上这条要求。'
+      }
+      if (['accept', 'delete','apply-constraint'].includes(data.action)) {
         get('history-search-results').replaceChildren()
         showRecordsTab(recordsView.tab)
       }
@@ -1651,6 +2470,7 @@
     event.preventDefault()
     const source = get('memory-source').valueAsNumber
     saveProjectMemory({ ...memoryForm, text: get('memory-text').value,
+      ...(!get('memory-target').hidden && { target:get('memory-target').value }),
       ...(memoryForm.action === 'create' && { kind: get('memory-kind').value }),
       ...(Number.isSafeInteger(source) && { sources: [{ kind: get('memory-source-kind').value, id: source }] }),
       ...(memoryForm.action === 'merge' && { target: Number(get('memory-merge').value) }) })
@@ -1698,11 +2518,47 @@
     get('open-conversation').setAttribute('aria-current', 'page')
   }
 
+  let briefKey
+  function renderBrief() {
+    const data=current?.brief
+    if(!data || current.project.id!==project?.id) return
+    const next=current.todos.find(t=>t.id===data.next && t.state==='open')
+    const last=current.runs.find(r=>r.id===data.latest?.id)
+    const key=JSON.stringify([project.id,data,next?.title,last?.report?.summary,current.pending])
+    if(briefKey===key) return
+    briefKey=key
+    get('brief-caption').textContent='项目摘要 · '+data.open+' 项待办 · '+data.total+' 条未结束接力'
+    const box=get('brief-content')
+    box.replaceChildren()
+    if (last) {
+      box.append(runLink(last.id,'最近运行 #'+last.id+' · '+labels[last.agent]+' · '+(statuses[last.status]||last.status),true))
+      const result=data.latest.stale ? '该运行的记忆来源已变化，查看运行了解当时的记录。' : last.report?.summary || last.task
+      if (result) box.append(element('p',result.slice(0,300),'output'))
+    }
+    for(const relay of data.relays) box.append(button('接力 #'+relay.id+' · '+(relayStatuses[relay.status]||relay.status),
+      ()=>showWorkflowCanvas(undefined,relay.id),'secondary'))
+    if(next) box.append(element('p',next.pinned?'已固定待办':'优先查看'),memoryResults([{kind:'todo',id:next.id,title:next.title}]))
+    if(current.pending)box.append(button(current.pending+' 条记忆待确认',()=>showRecordsTab('memory'),'secondary'))
+    const m=data.suggestions
+    box.append(element('p', m.first ? '从 '+m.first.slice(0,10)+' 起，下一步建议展示 '+m.shown+' 条，按 Tab 采纳 '+m.adopted+' 条，原样发送 '+m.sent+' 条，对应运行已完成 '+m.finished+' 条。' :
+        '还没有展示下一步建议的记录。','muted'))
+  }
+
   function showRecordsTab(tab) {
     const view = recordsView
     view.tab = tab
     view.search = undefined
     renderRecordsPane(view)
+    if (tab === 'runs') {
+      renderBrief()
+      const id=project?.id
+      if (id) api('project-brief?project='+id).then(brief=>{
+        if (recordsOpen(view) && project?.id===id && current?.project?.id===id) {
+          current.brief.suggestions=brief.suggestions
+          renderBrief()
+        }
+      }).catch(()=>{})
+    }
     if (tab === 'memory') return refreshProjectMemory()
   }
 
@@ -1826,7 +2682,18 @@
       get('history-search-query').value = records.query
       get('memory-error').textContent = ''
       get('memory-jobs-status').textContent = ''
+      get('learn-result').textContent = ''
       memoryRowsKey = undefined
+      briefKey=undefined
+      get('brief').open=false
+      get('brief-caption').textContent='项目摘要'
+      get('brief-content').replaceChildren()
+      memoryInspection++
+      get('memory-insights').open=false
+      get('memory-question').value=''
+      get('memory-metrics').replaceChildren()
+      get('memory-explain').replaceChildren()
+      get('memory-check-state').textContent=''
       editMemory()
     }
     closeGitReview()
@@ -1912,6 +2779,10 @@
   function stepLabel(step, index) { return (index + 1) + '. ' + labels[step.agent] }
   function routeSummary(step, steps) {
     const { pass, fail } = step.route
+    if(step.op==='condition') {
+      const target=index=>index===null?'结束':stepLabel(steps[index],index)
+      return '是 → '+target(pass)+' · 否 → '+target(fail)
+    }
     return '完成 → ' + (pass === null ? '结束' : stepLabel(steps[pass], pass)) +
       (fail === null ? '' : ' · 测试失败 → ' + stepLabel(steps[fail], fail))
   }
@@ -2012,6 +2883,65 @@
     editWorkflowRoutes(template.steps, template.routes)
   }
 
+  function showPublication(view,item) {
+    const dialog=element('dialog')
+    dialog.id='flow-publication'
+    const heading=element('div',null,'section-bar')
+    const title=element('h2','本机 API · '+item.name)
+    const close=button('关闭',()=>dialog.close(),'secondary')
+    heading.append(title,close)
+    const content=element('div',null,'panel-fields')
+    const status=element('p','正在读取发布状态…','muted')
+    status.setAttribute('role','status')
+    const actions=element('div',null,'actions')
+    dialog.append(heading,content,status,actions)
+    document.body.append(dialog)
+    dialog.onclose=()=>dialog.remove()
+    dialog.showModal()
+    const call=async(action,extra={})=>{
+      close.disabled=true
+      actions.replaceChildren()
+      try {
+        const info=await api('flow/publication',{project:view.project,id:item.id,action,...extra})
+        if(!dialog.open||view!==workflowView)return
+        content.replaceChildren()
+        if(action==='revoke') {status.textContent='已撤销。旧密钥无法再发起调用或查询结果。';return}
+        if(!info.published) {
+          status.textContent='仅限本机。每次调用先在任务中心审批，批准后调用方可查询该次的最终输出。修改模板或子流程后需要重新发布。'
+          content.append(element('strong','默认输入'),element('pre',JSON.stringify(info.input,null,2)))
+          actions.append(button('确认发布',()=>call('publish',{version:info.version}),'primary'))
+          return
+        }
+        const field=(text,value)=>{
+          const label=element('label',text)
+          const input=element('input')
+          input.readOnly=true
+          input.value=value
+          input.onclick=()=>input.select()
+          label.append(input)
+          content.append(label)
+        }
+        field('请求地址',info.url)
+        if(info.key) field('本机调用密钥 · 仅显示这一次',info.key)
+        content.append(element('p','使用本机脚本发送 POST，请求体为 JSON 输入对象。用相同凭证 GET 返回的 poll 地址查询进度和结果。'),
+          element('pre','Authorization: Bearer <密钥>\nContent-Type: application/json'))
+        status.textContent=info.changed?'模板已变化，旧接口已停止接收新请求。撤销后可重新发布。':'仅限本机，每次请求需审批。密钥丢失可撤销后重新发布。'
+        actions.append(button('撤销发布',()=>call('revoke',{publication:info.publication}),'secondary'))
+      }catch(error){status.textContent=error.message}
+      finally{close.disabled=false}
+    }
+    dialog.oncancel=e=>{if(close.disabled)e.preventDefault()}
+    void call('status')
+  }
+
+  async function launchFlow(id,input,origin) {
+    const body={project:origin,id,input}
+    const detail=await api('workflows',{...body,action:'flow-preview'})
+    if(project?.id!==origin || workflowView?.project!==origin) return
+    if(detail.writers.length&&!window.confirm('以下子工作流允许修改'+(detail.isolated?'独立工作区':'原项目')+'，是否继续？\n\n'+detail.writers.join('\n'))) return
+    return api('workflows',{...body,action:'run',consent:detail.token})
+  }
+
   function renderWorkflows(view, items) {
     if (workflowView !== view) return
     view.items = items
@@ -2019,9 +2949,9 @@
     const list = get('workflow-list')
     list.replaceChildren(...items.map(item => {
       const section = element('details')
-      const mode = item.mode === 'write' ? '首棒允许修改' : '只读审查'
+      const mode = item.canvas?.inputs ? (item.steps.some(s=>s.mode==='write')?'含修改步骤':item.steps.some(s=>s.child||s.children)?'含子工作流 · 运行前核对权限':'只读流程') : item.mode === 'write' ? '首棒允许修改' : '只读审查'
       const type = item.canvas ? '画布' : '文本分工'
-      section.append(element('summary', item.name), element('p', type + ' · ' + mode + (item.human ? ' · 最后人工确认' : ''), 'muted'),
+      section.append(element('summary', item.name + (item.isolated ? ' · 独立目录' : ' · 原项目') + (item.canvas?.parallel ? ' · 并行审查' : '')), element('p', type + ' · ' + mode + (item.human ? ' · 最后人工确认' : ''), 'muted'),
         element('pre', item.message))
       if (item.routes) {
         const list = element('ol', null, 'panel-list')
@@ -2030,11 +2960,24 @@
         section.append(list)
       }
       const actions = element('div', null, 'actions')
+      let input
+      if(item.canvas?.inputs) {
+        const label=element('label','本次输入 · 不改变模板默认值')
+        input=element('textarea')
+        input.value=JSON.stringify(item.canvas.inputs,null,2)
+        input.rows=3
+        label.append(input)
+        section.append(label)
+      }
       const run = button('运行分工', async () => {
         run.disabled = true
-        const result = await action('workflows', { action: 'run', id: item.id }, 'workflow-error')
-        if (result && workflowView === view) returnToConversationAfterRun()
-        run.disabled = false
+        try {
+          const result=input ? await launchFlow(item.id,JSON.parse(input.value),view.project) :
+            await action('workflows', { action: 'run', id: item.id }, 'workflow-error')
+          if (result && workflowView === view) returnToConversationAfterRun()
+        } catch(error) {
+          get('workflow-error').textContent=error instanceof SyntaxError?'请检查本次输入的 JSON 格式。':error.message
+        } finally {run.disabled=false}
       }, 'secondary')
       const remove = button('删除', async () => {
         if (remove.textContent === '删除') { remove.textContent = '确认删除'; return }
@@ -2047,6 +2990,7 @@
       remove.onblur = () => { remove.textContent = '删除' }
       actions.append(run)
       if (!item.canvas) actions.append(button('编辑', () => { editWorkflow(item); get('workflow-name').focus() }))
+      if(item.canvas) actions.append(button('本机 API',()=>showPublication(view,item),'secondary'))
       actions.append(button('打开画布', () => showWorkflowCanvas(item)), remove)
       section.append(actions)
       return section
@@ -2117,7 +3061,7 @@
     scrollBottom()
   }
 
-  async function showWorkflowCanvas(template, relayId, relayTitle) {
+  async function showWorkflowCanvas(template, relayId, relayTitle, focusStage) {
     if (!project) return
     const view = openWorkflowPage()
     const request = view.canvasRequest = {}
@@ -2127,7 +3071,7 @@
       if (workflowView !== view || view.canvasRequest !== request) return
       if (!view.canvas) {
         view.canvas = canvas
-        canvas.connectCanvas({ project: view.project, api, relayPausePanel, onAgentSettings: openAgentSetup, onRun: returnToConversationAfterRun,
+        canvas.connectCanvas({ project: view.project, api, browserEvidence, launchFlow, relayPausePanel, onAgentSettings: openAgentSetup, onRun: returnToConversationAfterRun,
           onSaved: items => renderWorkflows(view, items), onReview: returnToGitReview }, view.items)
       }
       if (template) {
@@ -2137,7 +3081,7 @@
         const relays = current?.relays || []
         const choices = relayId && !relays.some(relay => relay.id === relayId)
           ? [{ id: relayId, name: relayTitle }, ...relays] : relays
-        canvas.showCanvasRuns(choices, relayId)
+        await canvas.showCanvasRuns(choices, relayId, focusStage)
       }
     } catch (error) {
       if (workflowView === view && view.canvasRequest === request) get('canvas-error').textContent = error.message
@@ -2156,18 +3100,190 @@
   get('open-workflow-canvas').onclick = () => openWorkflows()
   get('canvas-mode-edit').onclick = () => openWorkflows()
   get('canvas-mode-run').onclick = () => { if (workflowView?.pane !== 'run') void showWorkflowCanvas() }
-  get('workflow-reports').onclick = async () => {
+  get('workflow-reports').onclick = () => openReportPage()
+  async function openReportPage(runId) {
     if (!project) return
     const view = openWorkflowPage()
     view.canvasRequest = undefined
     showWorkflowPane(view, 'reports')
     try {
       const reports = await import('/assets/scheduled-reports-ui.mjs')
-      if (workflowView === view && view.pane === 'reports') reports.openScheduledReports(view.project, api)
+      if (workflowView === view && view.pane === 'reports') reports.openScheduledReports(view.project, api, runId)
     } catch (error) {
       if (workflowView === view && view.pane === 'reports') get('report-error').textContent = error.message
     }
   }
+  let proposal, planningRequest, dispatching=false
+  const planFields=()=>get('delegation-form').querySelectorAll('select,input,textarea')
+  function planLock(lock) {
+    for(const field of planFields()) field.disabled=lock
+    get('delegation-generate').disabled=lock
+    get('delegation-new').disabled=dispatching
+    get('delegation-cancel').disabled=dispatching
+    get('delegation-edit').disabled=dispatching
+    get('delegation-dispatch').disabled=dispatching
+  }
+  function resetDelegation(close=false) {
+    if(planningRequest) planningRequest.abort()
+    planningRequest=undefined
+    if(proposal && !dispatching) api('delegation',{project:proposal.project,action:'discard',token:proposal.token}).catch(()=>{})
+    proposal=undefined
+    dispatching=false
+    planLock(false)
+    get('delegation-new').setAttribute('aria-expanded',String(!close))
+    get('delegation-form').hidden=close
+    get('delegation-actions').hidden=true
+    get('delegation-generate').hidden=false
+    get('delegation-rows').replaceChildren()
+    get('delegation-status').textContent=''
+    if(close) {
+      get('delegation-goal').value=''
+      get('delegation-mode').value='review'
+      get('delegation-planner').value='codex'
+      for(const node of get('delegation-team').querySelectorAll('input')) node.checked=true
+    }
+  }
+  function showProposal(plan) {
+    get('delegation-generate').hidden=true
+    get('delegation-actions').hidden=false
+    get('delegation-status').textContent=labels[plan.planner]+' 已拆分 '+plan.steps.length+' 步，尚未派活。可修改执行人、任务和验收要求。'
+    const rows=get('delegation-rows')
+    rows.replaceChildren()
+    for(const [i,item] of plan.steps.entries()) {
+      const group=element('div',null,'panel-fields')
+      const title=element('strong','第 '+(i+1)+' 步 · '+(plan.write && !i?'独立目录可修改':'只读'))
+      const agent=element('select')
+      agent.setAttribute('aria-label','第 '+(i+1)+' 步执行人')
+      for(const key of plan.team) {
+        const route=plan.choices[key]
+        agent.add(new Option([labels[key],route.label,route.model].filter(Boolean).join(' · '),key))
+      }
+      agent.value=item.agent
+      group.append(title,agent)
+      for(const [key,caption,limit] of [['task','任务',600],['check','验收要求',200]]) {
+        const label=element('label',caption)
+        const input=element('textarea')
+        input.maxLength=limit
+        input.rows=2
+        input.dataset.field=key
+        input.value=item[key]
+        label.append(input)
+        group.append(label)
+      }
+      rows.append(group)
+    }
+    rows.scrollIntoView({block:'nearest'})
+  }
+  get('settings-project-kit').onclick=()=>{
+    get('agent-dialog').close()
+    get('open-project-kit').click()
+  }
+  get('open-project-kit').onclick=async()=>{
+    const current=project?.id
+    const {projectKit}=await import('/assets/project-kit-ui.mjs')
+    if(!current||current!==project?.id)return
+    await projectKit({api,project:current,labels,
+      draft(message){
+        const input=get('message')
+        const prior=input.value.trim()
+        if(project?.id!==current||sending||handoff||prior&&!/^@(Codex|Claude|DSH|Antigravity)$/i.test(prior))
+          throw Error('请先处理当前草稿或交接。')
+        if(!closeWorkflowPage())throw Error('请先保存画布。')
+        closeGitReview()
+        closeRecords()
+        input.value=message
+        get('mode').value='review'
+        composerModeChosen=true
+        syncComposer()
+        rememberProjectView()
+        requestAnimationFrame(()=>input.focus())
+      },
+      async started(id){
+        if(project?.id===current)await showWorkflowCanvas(undefined,id,'工具调用')
+      }})
+  }
+  get('delegation-new').onclick=()=>{
+    const closed=get('delegation-form').hidden
+    resetDelegation(!closed)
+    if(closed) get('delegation-goal').focus()
+  }
+  get('delegation-cancel').onclick=()=>resetDelegation(true)
+  get('delegation-edit').onclick=()=>resetDelegation()
+  get('delegation-generate').onclick=async()=>{
+    if(planningRequest || proposal) return
+    const data={action:'generate',project:project.id,planner:get('delegation-planner').value,goal:get('delegation-goal').value,
+      write:get('delegation-mode').value==='write', team:[...get('delegation-team').querySelectorAll(':checked')].map(n=>n.value)}
+    const request=planningRequest=new AbortController()
+    planLock(true)
+    get('delegation-status').textContent=labels[data.planner]+' 正在规划，可取消…'
+    try {
+      const plan=await api('delegation',data,request.signal)
+      if(request!==planningRequest || project.id!==data.project) return
+      proposal=plan
+      showProposal(plan)
+    } catch(error) {
+      if(planningRequest===request) {
+        planLock(false)
+        get('delegation-status').textContent=error.message
+      }
+    } finally { if(planningRequest===request) planningRequest=undefined }
+  }
+  get('delegation-dispatch').onclick=async()=>{
+    const plan=proposal
+    if(!plan || dispatching || plan.project!==project.id) return
+    const steps=[...get('delegation-rows').children].map(row=>({
+      agent:row.querySelector('select').value, task:row.querySelector('[data-field=task]').value,check:row.querySelector('[data-field=check]').value
+    }))
+    dispatching=true
+    planLock(true)
+    get('delegation-status').textContent='正在核对连接和权限…'
+    try {
+      await api('delegation',{action:'dispatch',token:plan.token,project:plan.project,confirm:true,steps})
+      if(plan!==proposal) return
+      resetDelegation(true)
+      returnToConversationAfterRun()
+    } catch(error) {
+      if(plan!==proposal) return
+      dispatching=false
+      planLock(true)
+      for(const field of get('delegation-rows').querySelectorAll('select,textarea')) field.disabled=false
+      get('delegation-status').textContent=error.message
+    }
+  }
+  function delegationEvidence(relay) {
+    const box=element('details',null,'delegation-evidence')
+    const plan=relay.delegation
+    box.append(element('summary','分工与证据 · '+labels[plan.planner]+' 规划'+(plan.edited?' · 已人工调整':'')),element('p',plan.goal,'output'))
+    const body=element('div')
+    box.append(body)
+    box.ontoggle=async()=>{
+      if(!box.open) return
+      const owner=project.id
+      body.textContent='正在核对运行记录…'
+      try {
+        const result=await api('relay/rounds?project='+owner+'&id='+relay.id)
+        if(project?.id!==owner || !box.isConnected) return
+        body.replaceChildren()
+        for(const round of result.rounds) {
+          const list=element('ol',null,'panel-list')
+          for(const run of round.runs) {
+            const row=element('li')
+            row.append(runLink(run.id,labels[run.agent]+' #'+run.id+' · '+relayStatuses[run.status]))
+            row.append(element('p','验收要求 · '+plan.rows[run.stage].check,'muted'))
+            if(run.summary||run.error) row.append(element('p',run.error||run.summary,'output'))
+            if(run.files?.length) row.append(element('p','涉及文件 · '+run.files.join('、'),'output'))
+            if(run.test) row.append(element('pre',run.test.command+' · 退出码 '+(run.test.exitCode??'未记录')))
+            else row.append(element('p','未取得可核验的测试退出码。'+(run.evidence?' Agent 记录 · '+run.evidence:''),'muted'))
+            if(run.remaining?.length) row.append(element('p','待处理 · '+run.remaining.join('、'),'output'))
+            list.append(row)
+          }
+          body.append(element('strong',round.attempt?'返工第 '+round.attempt+' 轮':'首轮'),list)
+        }
+      } catch(error) { body.textContent=error.message }
+    }
+    return box
+  }
+
   get('workflow-new-canvas').onclick = () => showWorkflowCanvas({})
   get('workflow-code-review').onclick = () => showWorkflowCanvas({
     name: get('workflow-code-review-title').textContent,
@@ -2219,6 +3335,7 @@
     if (!view) return
     gitReviewView = undefined
     view.controller.abort()
+    get('review-note-dialog').close()
     if (get('review-apply-dialog').open) get('review-apply-dialog').close()
     get('git-review').hidden = true
     get('conversation').hidden = false
@@ -2236,30 +3353,177 @@
     if (relay) void showWorkflowCanvas(undefined, relay.id, relay.name)
   }
 
+  function manageReview(view,action,data={}) {
+    return api('relay/review-tools',{project:view.project,id:view.relay.id,token:view.review.token,action,...data})
+  }
+  get('review-undo').onclick=async()=>{
+    const view=gitReviewView
+    if(!view?.review)return
+    const {undoReview}=await import('/assets/review-tools-ui.mjs')
+    if(gitReviewView!==view)return
+    await undoReview({view,manage:manageReview,async done(result){
+      if(gitReviewView!==view)return
+      view.relay.undone=true
+      updateGitReviewState(view)
+      if(!result.exact)get('review-status').textContent='已撤销补丁，文件字节与应用前不同，请核对换行符或 Git 过滤器。'
+      await refresh()
+    }})
+  }
+  get('review-compare').onclick=async()=>{
+    const view=gitReviewView
+    if(!view?.review)return
+    const {compare}=await import('/assets/review-tools-ui.mjs')
+    if(gitReviewView===view)await compare({view,api,labels,statuses:relayStatuses})
+  }
   function updateGitReviewState(view) {
     const status = view.applied ? 'confirmed' : view.relay.status
     get('review-summary-state').textContent = status === 'waiting' ? '等你确认应用'
       : status === 'confirmed' ? '已确认并应用到原项目' : relayStatuses[status]
     get('review-apply-state').textContent = status === 'waiting' ? '待应用到原项目 · ' + projectName(view.target)
       : status === 'confirmed' ? '已确认并应用到原项目' : relayStatuses[status]
-    get('review-apply').hidden = status !== 'waiting'
-    get('review-apply').disabled = view.applying || (view.review.files.length > 0 && !view.diffReady)
+    const undone=view.relay.undone||view.review.application?.undone
+    if(undone)get('review-summary-state').textContent=get('review-apply-state').textContent='已撤销应用 · 保留审阅记录'
+    get('review-undo').hidden=Boolean(undone||status!=='confirmed'||!view.review.files.length||!view.review.application&&!view.applied)
+    get('review-undo').disabled=view.applying
+    const pending = status === 'waiting' && view.notes.size > 0
+    if (pending) get('review-apply-state').textContent = '返工后由 DSH 和 Antigravity 各跑完整测试，仍需确认应用。'
+    get('review-apply').hidden = status !== 'waiting' || pending
+    const unresolved = view.review.arbitration && !view.review.arbitration.resolution
+    if(status==='waiting' && unresolved && !pending) get('review-apply-state').textContent = '请先核对审查意见，再决定是否应用。'
+    get('review-apply').disabled = Boolean(unresolved || view.applying || (view.review.files.length > 0 && !view.diffReady))
+    get('review-revise').hidden = !pending
+    get('review-revise').disabled = Boolean(view.sending)
+    get('review-revise').textContent = view.sending ? '正在交给 Codex…' : '交给 Codex 返工（' + view.notes.size + ' 条）'
+    get('review-content').classList.toggle('editable-review', canAnnotate(view))
+    if (!canAnnotate(view)) get('review-note-dialog').close()
   }
 
-  function paintGitDiff(diff) {
+  function canAnnotate(view) {
+    return view.review.canRevise && view.relay.status === 'waiting' && !view.applied && !view.applying && !view.sending
+  }
+
+  function noteLocation(note) {
+    return note.path + ' · ' + (note.removed ? '原第 ' : '第 ') + note.line + ' 行'
+  }
+
+  function renderNotes(view) {
+    const list = get('review-notes')
+    list.hidden = !view.notes.size
+    list.replaceChildren(element('h4', '待提交批注（' + view.notes.size + '）'))
+    for (const [key, note] of view.notes) {
+      const row = element('div', null, 'review-note')
+      const jump = button(noteLocation(note), async () => {
+        if (view.selection.index !== note.file || !get('review-patch').querySelector('[data-row="' + note.row + '"]'))
+          await loadGitReviewFile(view, note.file, note.row)
+        if (view !== gitReviewView || view.selection.index !== note.file || !view.diffReady) return
+        const target = get('review-patch').querySelector('[data-row="' + note.row + '"]')
+        target?.scrollIntoView({ block: 'center' })
+        target?.focus({ preventScroll: true })
+      })
+      const remove = button('删除', () => {
+        if (!canAnnotate(view)) return
+        view.notes.delete(key)
+        notesChanged(view)
+      })
+      remove.setAttribute('aria-label', '删除批注 ' + noteLocation(note))
+      row.append(jump, button('编辑', () => editNote(view, note)), remove, element('p', note.text))
+      list.append(row)
+    }
+  }
+
+  function notesChanged(view) {
+    try {
+      if (view.notes.size) sessionStorage.setItem(view.noteKey, JSON.stringify([...view.notes]))
+      else sessionStorage.removeItem(view.noteKey)
+    } catch {}
+    get('review-revise-error').textContent = ''
+    renderNotes(view)
+    for (const anchor of get('review-patch').querySelectorAll('[data-row]')) {
+      const note = view.notes.get(view.selection.index + ':' + anchor.dataset.row)
+      anchor.classList.toggle('has-note', Boolean(note))
+      anchor.title = note?.text || '添加批注'
+    }
+    updateGitReviewState(view)
+  }
+
+  function editNote(view, note) {
+    if (!canAnnotate(view)) return
+    const key = note.file + ':' + note.row
+    const existing = view.notes.get(key)
+    const input = get('review-note-text')
+    get('review-note-title').textContent = noteLocation(note)
+    get('review-note-code').textContent = note.code
+    input.value = existing?.text || ''
+    input.oninput = () => { get('review-note-save').disabled = !input.value.trim() }
+    input.oninput()
+    get('review-note-form').onsubmit = event => {
+      event.preventDefault()
+      if (gitReviewView !== view || !canAnnotate(view) || !input.value.trim()) return
+      view.notes.set(key, { ...note, text: input.value.trim() })
+      get('review-note-dialog').close()
+      notesChanged(view)
+    }
+    get('review-note-dialog').showModal()
+    input.focus()
+  }
+  get('review-note-cancel').onclick = () => get('review-note-dialog').close()
+  get('review-note-text').onkeydown = event => {
+    if (!event.isComposing && event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault()
+      get('review-note-form').requestSubmit()
+    }
+  }
+
+  get('review-revise').onclick = async () => {
+    const view = gitReviewView
+    if (!view || !canAnnotate(view) || !view.notes.size) return
+    const notes = [...view.notes.values()].map(({ file, row, text }) => ({ file, row, text }))
+    view.sending = true
+    get('review-revise-error').textContent = ''
+    updateGitReviewState(view)
+    try {
+      await api('relay/revise', { project: view.project, id: view.relay.id, token: view.review.token, notes })
+      try { sessionStorage.removeItem(view.noteKey) } catch {}
+      if (gitReviewView === view) {
+        closeGitReview()
+        if (newTaskOpen) returnToConversation()
+      }
+      refresh()
+    } catch (error) {
+      view.sending = false
+      if (gitReviewView !== view) return
+      get('review-revise-error').textContent = error.message
+      updateGitReviewState(view)
+    }
+  }
+
+  function paintGitDiff(view, file, { diff, anchors, from }) {
     const patch = get('review-patch')
-    if (diff.length > 150000) { patch.textContent = diff; return }
     const content = document.createDocumentFragment()
-    for (const [index, line] of diff.split('\n').entries()) {
-      if (index) content.append('\n')
-      const style = line.startsWith('+') && !line.startsWith('+++ ') ? 'added'
-        : line.startsWith('-') && !line.startsWith('--- ') ? 'removed' : ''
-      content.append(style ? element('span', line, style) : line)
+    for (const [offset, line] of diff.split('\n').entries()) {
+      if (offset) content.append('\n')
+      const index = from + offset
+      const anchor = anchors[index]
+      if (!anchor) { content.append(line); continue }
+      const style = line[0] === '+' ? 'added' : line[0] === '-' ? 'removed' : ''
+      const row = element('span', null, style)
+      if (view.review.canRevise) {
+        const note = { ...anchor, file, row: index, path: view.review.files[file].path, code: line.slice(1) }
+        const saved = view.notes.get(file + ':' + index)
+        const add = button(String(anchor.line), () => editNote(view, note), 'line-note')
+        add.dataset.row = index
+        add.setAttribute('aria-label', '批注 ' + noteLocation(note))
+        add.title = saved?.text || '添加批注'
+        add.classList.toggle('has-note', Boolean(saved))
+        row.append(add)
+      }
+      row.append(line)
+      content.append(row)
     }
     patch.replaceChildren(content)
   }
 
-  async function loadGitReviewFile(view, index) {
+  async function loadGitReviewFile(view, index, pageAt = 0) {
     const selection = { index }
     view.selection = selection
     view.diffReady = false
@@ -2267,17 +3531,24 @@
     get('review-file-list').querySelectorAll('button').forEach((entry, position) =>
       entry.setAttribute('aria-pressed', String(position === index)))
     get('review-file-title').textContent = view.review.files[index].path
+    get('review-origin').textContent=''
+    import('/assets/review-tools-ui.mjs').then(({sourceText})=>{
+      if(view===gitReviewView&&view.selection===selection)get('review-origin').textContent=sourceText(view.review,index,labels)
+    })
     const status = get('review-file-status')
     status.textContent = '正在读取差异…'
     const patch = get('review-patch')
     patch.hidden = true
     try {
-      const result = await api('relay/review', { project: view.project, id: view.relay.id, file: index }, view.controller.signal)
+      const result = await api('relay/review', { project: view.project, id: view.relay.id, file: index, pageAt, token: view.review.token }, view.controller.signal)
       if (gitReviewView !== view || view.selection !== selection) return
-      paintGitDiff(result.diff)
+      paintGitDiff(view, index, result)
       patch.hidden = false
       patch.scrollTo(0, 0)
-      status.textContent = ''
+      status.textContent = !view.review.canRevise ? '' : Object.keys(result.anchors).length
+        ? '点行号添加批注，可跨文件一起提交。' : '此文件没有可批注的代码行。'
+      if (result.previous != null) status.append(button('上一段', () => loadGitReviewFile(view, index, result.previous)))
+      if (result.next != null) status.append(button('下一段', () => loadGitReviewFile(view, index, result.next)))
       view.diffReady = true
       updateGitReviewState(view)
     } catch (error) {
@@ -2285,8 +3556,46 @@
     }
   }
 
+  function renderArbitration(view) {
+    const host=get('review-arbitration'), issue=view.review.arbitration
+    host.replaceChildren()
+    host.hidden=!issue
+    if(!issue)return
+    host.append(element('h4',issue.title))
+    if(issue.resolution) {
+      host.append(element('p','保留理由 · '+issue.resolution.note))
+      return
+    }
+    if(view.relay.status!=='waiting')return
+    const note=element('textarea'), status=element('p',null,'muted')
+    note.maxLength=500
+    note.id='review-reason'
+    note.setAttribute('aria-label','保留当前改动的理由')
+    note.placeholder='填写保留当前改动的理由'
+    const save=button('记录理由，暂不应用',async()=>{
+      if(!note.value.trim()){note.focus();status.textContent='请先填写理由。';return}
+      save.disabled=true
+      try {
+        const result=await api('relay/resolve',{project:view.project,id:view.relay.id,token:view.review.token,snapshot:issue.snapshot,confirm:true,note:note.value})
+        if(gitReviewView!==view)return
+        view.review.arbitration=result
+        renderArbitration(view)
+        updateGitReviewState(view)
+      }catch(error){status.textContent=error.message;save.disabled=false}
+    },'secondary')
+    save.id='review-resolve'
+    host.append(element('p','需要修改时，请在文件差异中添加批注并提交返工。决定保留时，请先记录理由。','muted'),note,save,status)
+  }
+
   function renderGitReview(view) {
     const { review } = view
+    view.noteKey = ['review-notes', view.project, view.relay.id, review.token].join(':')
+    view.notes = new Map()
+    if (review.canRevise) {
+      try { view.notes = new Map(JSON.parse(sessionStorage.getItem(view.noteKey))) } catch {}
+    }
+    get('review-revise-error').textContent = ''
+    renderNotes(view)
     const passed = new Set(review.runs.filter(run => run.tests === 'passed').map(run => run.agent))
     const state = element('span', null, 'muted')
     state.id = 'review-summary-state'
@@ -2304,11 +3613,42 @@
       get('review-meta').append(tree)
     }
     get('review-meta').append(paths)
+    for (const record of [review.feedback, review.revision].filter(Boolean)) {
+      const saved = element('details')
+      const target = record.parent ?? record.child
+      const label = record.parent ? '来自接力 #' : '已交给接力 #'
+      saved.append(element('summary', label + target + ' · ' + record.notes.length + ' 条批注'))
+      for (const note of record.notes) saved.append(element('p', noteLocation(note) + ' · ' + note.text))
+      saved.append(button('查看接力 #' + target, () => showWorkflowCanvas(undefined, target), 'secondary'))
+      get('review-meta').append(saved)
+    }
     const fileStatuses = { A: '新增', M: '修改', D: '删除', T: '类型变化' }
-    get('review-files-title').textContent = '改动文件（' + review.files.length + '）'
+    get('review-compare').hidden=!review.alternatives.length
+    const countRead=()=>{get('review-files-title').textContent='改动文件（'+review.files.length+'） · 已阅 '+review.read.length}
+    countRead()
     get('review-file-list').replaceChildren(...review.files.map((file, index) => {
       const item = element('li')
-      item.append(button(file.path + ' · ' + (fileStatuses[file.status] || file.status), () => loadGitReviewFile(view, index)))
+      const read=element('input')
+      read.type='checkbox'
+      read.checked=review.read.includes(index)
+      read.title='标记已阅'
+      read.setAttribute('aria-label',file.path+' 已阅')
+      read.onchange=async()=>{
+        read.disabled=true
+        try{
+          const result=await manageReview(view,'read',{file:index,checked:read.checked})
+          if(gitReviewView!==view)return
+          review.read=result.read
+          get('review-file-list').querySelectorAll('input').forEach((box,i)=>{
+            if(!box.disabled||box===read)box.checked=result.read.includes(i)
+          })
+          countRead()
+        }catch(e){
+          read.checked=!read.checked
+          if(gitReviewView===view)get('review-status').textContent=e.message
+        }finally{read.disabled=false}
+      }
+      item.append(read,button(file.path + ' · ' + (fileStatuses[file.status] || file.status), () => loadGitReviewFile(view, index)))
       return item
     }))
     const tests = { passed: '完整测试通过', recorded: '有执行记录', failed: '测试失败' }
@@ -2317,6 +3657,7 @@
       const row = element('div', null, 'review-result')
       row.append(element('h4', labels[run.agent] + ' · ' + (tests[run.tests] || '未提供可核验测试'),
         run.tests === 'passed' ? 'review-test-passed' : ''), runLink(run.id))
+      if(run.position) row.append(element('p',({approve:'同意',revise:'建议返工',unknown:'待核对'})[run.position.vote]+' · '+run.position.reason))
       if (run.evidence && run.tests === 'passed') {
         const boundary = run.evidence.indexOf('\nAgent 补充：')
         const proof = boundary === -1 ? run.evidence : run.evidence.slice(0, boundary)
@@ -2336,6 +3677,7 @@
       }
       return row
     }))
+    renderArbitration(view)
     if (!runs.length) get('review-evidence').append(element('p', '暂无验证记录。', 'muted'))
     get('review-content').hidden = false
     updateGitReviewState(view)
@@ -2357,6 +3699,8 @@
     get('conversation').hidden = true
     get('git-review').hidden = false
     get('git-review').scrollTo(0, 0)
+    get('review-compare').hidden=true
+    get('review-origin').textContent=''
     get('review-caption').textContent = '接力 #' + relay.id + ' · ' + (relay.name || '独立工作区审阅') + ' · ' + projectName(view.target)
     get('review-content').hidden = true
     get('review-status').textContent = '正在读取审阅记录…'
@@ -2366,6 +3710,7 @@
       const review = await api('relay/review', { project: view.project, id: view.relay.id }, view.controller.signal)
       if (gitReviewView !== view) return
       view.review = review
+      view.relay = { ...view.relay, status: review.status }
       get('review-status').textContent = ''
       renderGitReview(view)
     } catch (error) {
@@ -2378,7 +3723,7 @@
 
   get('review-apply').onclick = () => {
     const view = gitReviewView
-    if (!view || view.relay.status !== 'waiting' || view.applied) return
+    if (!view || view.relay.status !== 'waiting' || view.applied || view.notes.size || view.sending) return
     get('review-apply-status').textContent = ''
     get('review-apply-target').textContent = view.target + ' · 将应用 ' + view.review.files.length + ' 个文件的已审阅改动。'
     get('review-confirm').disabled = get('review-cancel').disabled = false
@@ -2421,6 +3766,43 @@
     const body = { project: origin, id: relay.id }
     const isCurrent = () => project?.id === origin && panel.getClientRects().length > 0
 
+    if(resume.program) {
+      const {gate,token}=resume
+      panel.append(element('strong',gate?'等待人工审批':resume.blocked?.message||'工作流已暂停'))
+      if(gate) {
+        panel.append(element('p',gate.prompt),runLink(gate.run,'查看审批输入 #'+gate.run))
+      } else {
+        panel.append(element('p','保留已完成的结果，按本次保存的模板和配置重新运行未完成节点。'))
+        if(resume.blocked?.resetAt) panel.append(element('p','重置时间 '+new Date(resume.blocked.resetAt).toLocaleString()))
+      }
+      async function decide(accept) {
+        if(!isCurrent() || (accept?yes:no).disabled) return
+        yes.disabled=no.disabled=true
+        try {
+          await api('flow/decision',{...body,token,accept})
+          if(isCurrent()) onResumed?.()
+          void refresh()
+        } catch(error) {status.textContent=error.message;yes.disabled=no.disabled=false}
+      }
+      const yes=button(gate?'批准并继续':'继续',()=>decide(true),'primary')
+      const no=button(gate?'拒绝并停止':'停止工作流',()=>decide(false),'secondary')
+      const controls=element('div',null,'actions')
+      if(gate && (gate.path.endsWith('/send') || gate.path==='external')) {
+        yes.disabled=true
+        const input=element('pre','正在读取本次输入…','flow-payload')
+        panel.append(input)
+        api('relay/rounds?project='+origin+'&id='+relay.id).then(r=>{
+          const record=r.rounds.flatMap(round=>round.runs).find(entry=>entry.id===gate.run)
+          if(r.resume?.token!==token||!record?.flowNode)throw Error('审批状态已变更，请重新查看。')
+          input.textContent=JSON.stringify(record.flowNode.output,null,2)
+          yes.disabled=false
+        }).catch(e=>{input.textContent=e.message})
+      }
+      controls.append(yes,no)
+      panel.append(controls,status)
+      return panel
+    }
+
     panel.append(element('p', labels[agent] + ' · 已暂停'))
     if (resume.blocked) {
       panel.append(element('p', resume.blocked.message, 'error'))
@@ -2431,8 +3813,10 @@
           hourCycle: 'h23', timeZoneName: 'short',
         }))
         time.dateTime = resume.blocked.resetAt
-        const label = element('p', '重置时间 ', 'muted')
+        const elapsed = reset.getTime() <= Date.now()
+        const label = element('p', elapsed ? '上次报错的重置时间已过 · ' : '重置时间 ', 'muted')
         label.append(time)
+        if (elapsed) label.append(' · 原路由是否恢复仍待验证')
         panel.append(label)
       }
     }
@@ -2453,7 +3837,7 @@
       }
     }
 
-    const continueButton = button(resumeLabel, async () => {
+    const continueButton = button(resume.blocked?.code === 'missing_proof' ? '重新验证' : resumeLabel, async () => {
       continueButton.disabled = true
       status.textContent = ''
       preview.replaceChildren()
@@ -2466,6 +3850,13 @@
         }
         if (detail.workspaceChanged) {
           throw Error('项目的 Git 改动与暂停时不同，请恢复当时的代码后继续，或从画布重新运行。')
+        }
+        if (detail.routeIssues?.length) {
+          for (const issue of detail.routeIssues) {
+            preview.append(element('p', issue.message, 'error'),
+              button('核对 ' + labels[issue.agent] + ' 设置', () => openAgentSetup(issue.agent), 'secondary'))
+          }
+          return
         }
         if (!detail.needsConsent) {
           launched = await resumeRelay(detail, continueButton)
@@ -2499,17 +3890,27 @@
   function renderCurrentRelay(relays) {
     const spotlight = get('current-relay')
     const relay = relays.findLast(item => item.status === 'running') ||
-      relays.findLast(item => item.status === 'waiting') || relays.findLast(item => item.status === 'paused')
-    spotlight.hidden = !relay
+      relays.findLast(item => item.status === 'waiting' || item.resume?.gate) || relays.findLast(item => item.status === 'paused')
+    const open = current?.todos.filter(todo => todo.state === 'open') || []
+    const last = current?.runs.at(-1)
+    const recap = !relay && last && last.status !== 'running' && open.length
+    spotlight.hidden = !relay && !recap
     const signature = relay ? JSON.stringify([relay.id, relay.name, relay.status, relay.attempt, relay.parallel, relay.isolated,
-      relay.resume, relay.steps.map(step => [step.agent, step.status])]) : ''
+      relay.resume, relay.steps.map(step => [step.agent, step.status])]) : recap ? JSON.stringify([last.id,last.status,open]) : ''
     if (spotlight.dataset.signature === signature) return
     spotlight.dataset.signature = signature
     spotlight.replaceChildren()
+    if (recap) {
+      const box = element('details', null, 'current-relay-card')
+      box.append(element('summary', '上次由 ' + labels[last.agent] + ' ' + runStatus(last) + ' · 还有 ' + open.length + ' 条待办'),
+        runLink(last.id, '查看上次运行 #' + last.id), memoryResults(open.sort((a,b) =>
+          b.relay_failure - a.relay_failure || b.pinned - a.pinned).slice(0,3).map(item => ({ kind:'todo',id:item.id,title:item.title })), false))
+      spotlight.append(box)
+    }
     if (!relay) return
     const awaitingReview = relay.status === 'waiting' && relay.isolated
     const head = element('div', null, 'section-bar')
-    head.append(element('span', awaitingReview ? '等你确认应用' : relayStatuses[relay.status], 'current-relay-status'),
+    head.append(element('span', awaitingReview ? '等你确认应用' : relay.resume?.gate?'等待人工审批':relayStatuses[relay.status], 'current-relay-status'),
       element('small', '接力 #' + relay.id))
     const card = element('div', null, 'current-relay-card')
     card.append(head, element('strong', relay.name || '接力进度'))
@@ -2520,10 +3921,11 @@
     for (const step of relay.steps) {
       const item = element('li')
       item.dataset.state = step.status
-      item.append(element('span', labels[step.agent]), element('small', relayStatuses[step.status]))
+      item.append(element('span', step.op?step.task:labels[step.agent]), element('small', step.status==='paused'&&relay.resume?.gate?'待审批':relayStatuses[step.status]))
       steps.append(item)
     }
     card.append(steps)
+    if (relay.delegation) card.append(delegationEvidence(relay))
     if (relay.resume) card.append(relayPausePanel(relay))
     const actions = element('div', null, 'actions')
     if (awaitingReview) actions.append(button('查看改动与测试', event => showGitReview(relay, event.currentTarget), 'primary'))
@@ -2542,13 +3944,14 @@
     if (!old || old.folded !== folded) section.open = !folded
     const title = relay.name || '接力进度'
     const attempts = relay.attempt ? ' · 返工第 ' + relay.attempt + ' 次' : ''
-    const label = relay.isolated && relay.status === 'confirmed' ? '已确认并应用' : relayStatuses[relay.status]
+    const label = relay.undone ? '已撤销应用' : relay.isolated && relay.status === 'confirmed' ? '已确认并应用' : relay.resume?.gate?'等待人工审批':relayStatuses[relay.status]
     section.replaceChildren(element('summary', title + (relay.parallel ? ' · 并行审查' : '') + ' · ' + label + attempts))
+    if (relay.delegation) section.append(delegationEvidence(relay))
     if (relay.reviewError) section.append(element('p', relay.reviewError, 'error'))
     const list = element('ol', null, 'panel-list')
     for (const [index, step] of relay.steps.entries()) {
       const row = element('li')
-      row.append(document.createTextNode(labels[step.agent] + ' · ' + relayStatuses[step.status] + ' '))
+      row.append(document.createTextNode((step.op?step.task:labels[step.agent]) + ' · ' + (step.status==='paused'&&relay.resume?.gate?'待审批':relayStatuses[step.status]) + ' '))
       if (step.run) row.append(runLink(step.run, '#' + step.run))
       if (step.progress && step.status === 'running') row.append(element('p', step.progress, 'output'))
       if (step.route) row.append(element('small', routeSummary(step, relay.steps), 'muted'))
@@ -2566,14 +3969,14 @@
       if (!relay.isolated) actions.append(button('确认通过', () => action('relay/decision', { id: relay.id, accept: true }), 'secondary'))
       actions.append(button('标记未通过', () => action('relay/decision', { id: relay.id, accept: false })))
     }
-    if (relay.isolated && ['waiting', 'confirmed', 'rejected'].includes(relay.status)) {
+    if (relay.isolated && ['waiting', 'confirmed', 'rejected', 'revised'].includes(relay.status)) {
       actions.prepend(button('查看改动与测试', event => showGitReview(relay, event.currentTarget), 'secondary'))
     }
-    if (relay.status !== 'running') actions.append(button('保存这次分工', () => openWorkflows({
-      message: relay.steps.map(step => '@' + labels[step.agent] + ' ' + step.task).join(' → '),
-      mode: relay.steps[0].mode, human: relay.human,
-      ...(relay.steps[0].route && { routes: relay.steps.map(step => step.route), steps: relay.steps }),
-    }), 'secondary'))
+    if (relay.status !== 'running') actions.append(button('保存这次分工', async () => {
+      const id = project.id
+      const template = await action('workflows', { action: 'copy', id: relay.id })
+      if (template && project?.id === id) await showWorkflowCanvas(template)
+    }, 'secondary'))
     if (actions.childElementCount) section.append(actions)
     relayElements.set(relay.id, { node: section, signature, folded })
     return section
@@ -2635,16 +4038,55 @@
     }
     const submit = button('导入回复并继续', () => complete('result'))
     const blocked = button('标记无法完成', () => complete('blocked'), 'secondary')
+    const routine=button('例程自动交接',async()=>{
+      routine.disabled=true
+      try{
+        const plan=await api('grokbot',{...fields,action:'preview-routine'})
+        if(!section.isConnected||project?.id!==origin)return
+        if(!plan.configured){
+          feedback.textContent='尚未配置例程。请在工作台进程环境中配置 RELAY_GROK_ROUTINE、RELAY_GROK_TOKEN、RELAY_GROK_RETURN 和 RELAY_GROK_RETURN_TOKEN。不要把密钥粘贴进对话。'
+          return
+        }
+        const dialog=element('dialog')
+        const data=element('textarea')
+        data.rows=10
+        data.readOnly=true
+        data.value=plan.task
+        data.setAttribute('aria-label','本次发送内容')
+        const info=element('div',null,'panel-fields')
+        const note=element('p','','error')
+        const confirm=button('仅发送这一次',async()=>{
+          confirm.disabled=true
+          try{
+            if(project?.id!==origin||!section.isConnected)throw Error('任务已变化，请重新打开。')
+            await api('grokbot',{...fields,action:'send-routine',approval:plan.approval})
+            dialog.close()
+            void refresh()
+          }catch(e){note.textContent=e.message}
+        },'primary')
+        const buttons=element('div',null,'actions')
+        buttons.append(button('取消',()=>dialog.close(),'secondary'),confirm)
+        info.append(element('h2',plan.local?'本机模拟交接':'核对 Grok Bot 例程'),
+          element('p','发送至 '+plan.origin+'，通过 '+plan.returnOrigin+' 接收进度和结果。'),
+          element('small','例程由你配置的地址指定，请确认它关联的是预期账号和 Bot。实际接收结果后才会继续。','muted'),
+          data,note,buttons)
+        dialog.append(info)
+        dialog.onclose=()=>dialog.remove()
+        document.body.append(dialog)
+        dialog.showModal()
+      }catch(e){feedback.textContent=e.message}
+      finally{routine.disabled=false}
+    },'secondary')
     const actions = element('div', null, 'actions')
     actions.append(submit, blocked)
-    section.append(open, copy, feedback, draft, reply, actions)
+    section.append(open, routine, copy, feedback, draft, reply, actions)
     return section
   }
 
   function row(run) {
     const old = runElements.get(run.id)
     const displayOutput = run.error && run.output.trim() === run.error.trim() ? '' : run.output
-    const signature = JSON.stringify({ ...run, output: undefined })
+    const signature = JSON.stringify({ ...run, output: undefined, preview:previewRuns.has(run.id) })
     if (old?.signature === signature) {
       if (old.rawOutput !== displayOutput) {
         setRunOutput(old.output, displayOutput)
@@ -2673,7 +4115,34 @@
     const actions = element('div', null, 'actions')
     node.replaceChildren(task, head, body)
     if (run.handoff) body.append(element('small', '交接自 #' + run.handoff))
+    if (run.sessionOrigin) {
+      const origin = run.sessionOrigin
+      body.append(button((origin.agent === run.agent ? '恢复自 ' : '交接自 ') + labels[origin.agent] + ' · ' + origin.shortId,
+        () => openSessions(origin.id), 'secondary'))
+      if (run.status === 'done') actions.append(button('继续此分支', () => {
+        const input = get('message')
+        if (handoff || input.value.trim() && !/^@\S+$/.test(input.value.trim())) {
+          get('status').textContent = '请先处理输入框中的草稿或交接。'
+          return
+        }
+        const draft = '@' + run.agent + ' '
+        handoff = { branch: run.id, draft, previousMode: get('mode').value }
+        get('handoff').hidden = false
+        get('handoff-editor').hidden = true
+        get('handoff-title').textContent = '继续 ' + labels[run.agent] + ' 会话分支 · #' + (origin.branch || run.id)
+        get('handoff-source').replaceChildren()
+        get('handoff-context').textContent = '沿用此分支的 Agent、权限和连接，不写入原会话。'
+        get('mode').value = run.mode
+        input.value = draft
+        syncComposer()
+        input.focus()
+      }, 'secondary'))
+    }
     if (run.awaitingGrokBot && !run.stopping) body.append(grokBotHandoff(run))
+    if(run.report?.grokReceipt){
+      const r=run.report.grokReceipt
+      body.append(element('small','Grok Bot 例程 · '+r.destination+' · '+({done:'已回传',failed:'失败',cancelled:'已停止接收'}[r.state]||r.state)+' · '+r.delivery.slice(0,8),'muted'))
+    }
     if (run.status === 'running') {
       if (run.progress && !run.approval) {
         const progress = element('details')
@@ -2681,21 +4150,33 @@
         progress.append(element('summary', '当前操作'), element('pre', run.progress))
         body.append(progress)
       }
-      const stop = button('停止', () => action('stop', { id: run.id }))
+      if (run.parallelNode && !run.stopping) {
+        const single = button('停止本节点', () => {
+          if (single.textContent === '停止本节点') { single.textContent = '确认停止此节点，另一边结束后暂停接力'; return }
+          return action('stop', { id: run.id, scope: 'node' })
+        }, 'secondary')
+        actions.append(single)
+      }
+      const stop = button(run.batch ? '停止整条接力' : '停止', () => action('stop', { id: run.id, scope: 'all' }))
       stop.disabled = !!run.stopping
       actions.append(stop)
     }
     if (run.approval) {
       const approval = element('div', null, 'approval')
       const decisions = element('div', null, 'actions')
-      decisions.append(button('允许这一次', () => action('approve', { id: run.id, accept: true })), button('拒绝', () => action('approve', { id: run.id, accept: false })))
-      approval.append(element('strong', '需要批准'), element('pre', run.approval), decisions)
+      decisions.append(button('允许这一次', () => action('approve', { id: run.id, request:run.approvalRequest, accept: true })), button('拒绝', () => action('approve', { id: run.id, request:run.approvalRequest, accept: false })))
+      const scopes={command:'执行命令',file:'文件改动',tool:'工具调用','dsh-tool':'工具调用','test-cache':'测试缓存',browser:'网页验收'}
+      approval.append(element('strong', '需要批准 · '+(scopes[run.approvalScope]||'工具调用')), element('pre', run.approval), decisions)
       body.append(approval)
     }
     if (run.error) body.append(element('p', run.error, 'error'))
     body.append(output)
+    if(run.status==='done'&&previewRuns.has(run.id)) actions.append(button('刷新并预览',()=>{
+      window.chrome.webview.postMessage({kind:'browser-reload-picked',ticket:previewRuns.get(run.id)})
+    },'secondary'))
     if (run.status === 'done') actions.append(button('交给 ' + labels[run.agent === 'codex' ? 'claude' : 'codex'], () => draftHandoff(run), 'secondary'))
-    if (run.status === 'failed') actions.append(agentSettingsButton(run.agent))
+    if(run.report?.browser)actions.append(button('网页验收记录',event=>showPanel(run,event.currentTarget),'secondary'))
+    if (run.status === 'failed' && !run.report?.browser && !['flow','localtest'].includes(run.agent)) actions.append(agentSettingsButton(run.agent))
     if (actions.childElementCount) body.append(actions)
     runElements.set(run.id, { node, signature, output, rawOutput: displayOutput })
     return node
@@ -2789,7 +4270,7 @@
     if (signature === todoVersion) return
     todoVersion = signature
     const expanded = new Set([...get('todos').querySelectorAll('.todo-description[open]')].map(detail => detail.id))
-    const rows = [...items].sort((a, b) => Number(a.state === 'done') - Number(b.state === 'done')).map(item => {
+    const rows = [...items].sort((a, b) => Number(a.state === 'done') - Number(b.state === 'done') || b.pinned - a.pinned).map(item => {
       const li = element('li', null, item.state)
       li.dataset.todoState = item.state
       const check = element('input')
@@ -2802,7 +4283,7 @@
         check.disabled = false
       }
       const content = element('div')
-      const title = element('span', item.title, 'todo-title')
+      const title = element('span', (item.pinned && item.state === 'open' ? '已固定 · ' : '') + item.title, 'todo-title')
       title.id = 'todo-title-' + item.id
       check.setAttribute('aria-labelledby', title.id)
       const description = element('details', null, 'todo-description')
@@ -2812,8 +4293,16 @@
       summary.append(title)
       description.append(summary)
       content.append(description)
-      if (item.source || item.evidence) {
+      if (item.state === 'open') description.append(button(item.pinned ? '取消固定' : '固定到项目上下文',
+        () => action('todo', { action: 'pin', id:item.id, pinned:!item.pinned }, 'todo-error'), 'secondary'))
+      if (item.source || item.evidence || item.history_id || item.history_quote) {
         const details = element('div', null, 'actions')
+        if (item.history_quote) {
+          const source = element('details',null,'learn-proof')
+          source.append(element('summary','提取原文'),element('p',item.history_quote))
+          details.append(source)
+        }
+        if (item.history_id) details.append(button('来源会话 · ' + item.history_label, () => openSessions(item.history_id), 'secondary'))
         if (item.source) details.append(todoSourceLink(item))
         if (item.evidence) {
           const evidence = button('查看证据', event => showTodoEvidence(item, event.currentTarget), 'secondary')
@@ -2875,6 +4364,14 @@
         toggle.disabled = false
       }, 'secondary')
       actions.append(element('small', item.active ? '已启用' : '已停用', 'muted'), edit, toggle)
+      if (item.origin_memory) actions.append(button('查看来源',async () => {
+        await showRecordsTab('memory')
+        get('memory-archive').parentElement.open = true
+        const entry = get('memory-entry-' + item.origin_memory)
+        const proof = entry?.querySelector('.learn-proof')
+        if (proof) proof.open = true
+        entry?.scrollIntoView({block:'center'})
+      },'secondary'))
       li.append(element('p', item.text, 'output'), actions)
       return li
     }))
@@ -2922,6 +4419,13 @@
       const chat = get('chat')
       const nearBottom = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 75
       current = next
+      if (recordsOpen() && recordsView?.tab==='runs') renderBrief()
+      get('learn-count').hidden = !next.pending
+      get('learn-count').textContent = next.pending ? ' · ' + next.pending + ' 待确认' : ''
+      const waiting = get('task-center-waiting')
+      waiting.hidden = !next.waitingCount && !next.unread
+      waiting.textContent = next.waitingCount ? next.waitingCount + ' 待确认' : next.unread ? next.unread + ' 未读' : ''
+      get('open-notices').textContent = next.unread ? '通知 · '+next.unread : '通知'
       renderTaskStart()
       renderProjectTasks(next.relays)
       renderCurrentRelay(next.relays)
@@ -2935,8 +4439,9 @@
       if (!next.runs.length && !next.relays.length) {
         if (!chat.querySelector('.empty')) {
           const empty = element('div', null, 'empty')
-          const mark = element('span', '›_', 'mark')
-          mark.setAttribute('aria-hidden', 'true')
+          const mark = element('img', null, 'mark')
+          mark.src = '/assets/relay-logo.png'
+          mark.alt = ''
           empty.append(mark, element('h2', '给这个项目发第一条任务'), element('p', '在下方写任务，用 @ 指定谁来做。进度和回复会出现在这里。'))
           chat.replaceChildren(empty)
         }
@@ -3014,7 +4519,7 @@
     if (!row) return
     if (!row.launcher.available) return '未找到启动程序'
     if (row.status === 'unverified') return '启动验证未通过'
-    if (row.connection.status === 'failed') return connectionStatuses.failed
+    if (['failed','issue'].includes(row.connection.status)) return connectionStatuses[row.connection.status]
   }
 
   function renderAgentDispatch() {
@@ -3043,11 +4548,13 @@
     mode.querySelector('option[value="write"]').disabled = target === 'grokbot'
     if (target === 'grokbot') mode.value = 'review'
     mode.dataset.write = String(mode.value === 'write')
+    if(handoff?.context) updateHandoffPreview()
     renderAgentDispatch()
     refreshSuggestion()
   }
 
   function suggestionTarget() {
+    if (!workbenchSettings.suggestions) return null
     if (!project || current?.project.id !== project.id || current.runs.some(run => run.status === 'running')) return null
     const run = current.runs.at(-1)
     if (!run || !['done', 'failed'].includes(run.status)) return null
@@ -3055,10 +4562,17 @@
     if (run.status === 'failed' && !todos.some(todo => todo.relay_failure && todo.source === run.id)) return null
     const version = current.constraintsVersion
     const historyVersion = current.historyVersion
-    return { key: JSON.stringify([project.id, run.id, run.status, version, historyVersion, todos.map(({ id, title, source }) => [id, title, source])]),
+    return { key: JSON.stringify([project.id, run.id, run.status, version, historyVersion, todos.map(({ id, title, source, pinned }) => [id, title, source, pinned])]),
       run: run.id, version, historyVersion }
   }
 
+  let adoptedDraft
+  function suggestionEvent(job, action, sent) {
+    if(!job?.value?.token) return
+    const data = {project:job.project, run:job.run,token:job.value.token,action,sent}
+    job.feedback = Promise.resolve(job.feedback).then(()=>api('suggestion/event',data)).catch(()=>{})
+  }
+  document.addEventListener('visibilitychange',()=>{ if (!document.hidden) refreshSuggestion() })
   function refreshSuggestion() {
     const input = get('message')
     const target = suggestionTarget()
@@ -3069,12 +4583,16 @@
       suggestionJob = undefined
     }
     const displayed = suggestionJob?.value
+    if(displayed && !suggestionJob.shown && !document.hidden && input.getClientRects().length) {
+      suggestionJob.shown=true
+      suggestionEvent(suggestionJob,'shown')
+    }
     if (!handoff?.todo) input.placeholder = displayed ? displayed.text + '  ·  Tab 采纳' : messagePlaceholder
     if (displayed) input.setAttribute('aria-description', '下一步建议。按 Tab 采纳。' + displayed.text)
     else input.removeAttribute('aria-description')
     if (!eligible || suggestionJob) return
 
-    const job = { key: target.key, controller: new AbortController() }
+    const job = { key: target.key,project:project.id,run:target.run,controller:new AbortController() }
     suggestionJob = job
     api('suggestion', { project: project.id, run: target.run, constraintsVersion: target.version, historyVersion: target.historyVersion }, job.controller.signal)
       .then(result => result.suggestion, () => null)
@@ -3099,13 +4617,14 @@
   function captureComposerDraft() {
     const draft = { text: get('message').value, mode: get('mode').value, modeChosen: composerModeChosen }
     if (!handoff) return draft
-    return { ...draft, handoff, title: get('handoff-title').textContent,
+    return { ...draft, handoff, allowRead:get('handoff-allow-read').checked, title: get('handoff-title').textContent,
       fields: handoff.context ? handoffReport() : undefined, contextText: get('handoff-context').textContent,
       editOpen: get('handoff-editor').open, previewOpen: get('handoff-preview').open }
   }
 
   function restoreComposerDraft(draft) {
     handoff = draft.handoff
+    get('handoff-allow-read').checked = draft.allowRead===true
     const input = get('message')
     input.value = draft.text
     input.placeholder = handoff?.todo ? '可补充要求，点击发送继续修复' : messagePlaceholder
@@ -3126,7 +4645,7 @@
   }
 
   function clearHandoff() {
-    if (handoff?.todo) get('mode').value = handoff.previousMode
+    if (handoff?.todo || handoff?.branch) get('mode').value = handoff.previousMode
     handoff = undefined
     get('handoff').hidden = true
     get('handoff-editor').hidden = true
@@ -3141,18 +4660,34 @@
   function handoffReport() {
     return Object.fromEntries(handoffFields.map(field => [field, get('handoff-' + field).value]))
   }
-  function updateHandoffPreview() {
-    if (!handoff?.context) return
-    const report = handoffReport()
-    for (const field of ['summary', 'verification']) report[field] = report[field].trim()
-    for (const [field, max] of [['files', 500], ['remaining', 400]]) {
-      report[field] = [...new Set(report[field].split(/\r?\n/).slice(0, 24).map(line => line.trim().slice(0, max)).filter(Boolean))]
+  let previewTimer
+  function handoffRequest() {
+    return {project:project.id, message:get('message').value, mode:get('mode').value,
+      handoff:handoff.source, handoffReport:handoffReport(),allowRead:get('handoff-allow-read').checked}
+  }
+  async function readHandoffPreview(draft) {
+    clearTimeout(previewTimer)
+    const request=handoffRequest()
+    const key=JSON.stringify(request)
+    const currentDraft=()=>draft===handoff && key===JSON.stringify(handoffRequest())
+    try {
+      const value=await api('preview',request)
+      if(!currentDraft()) return false
+      draft.token=value.token
+      draft.previewKey=key
+      get('handoff-context').textContent=contextSummary(value.contextUsage)+'\n\n'+value.context
+      return true
+    } catch(error) {
+      if(currentDraft()) get('handoff-context').textContent=error.message
+      return false
     }
-    const entries = handoff.context.map(item => {
-      if (item.run !== handoff.source) return item
-      return { agent: item.agent, run: item.run, task: item.task, handoffReport: report }
-    })
-    get('handoff-context').textContent = JSON.stringify(entries, null, 2)
+  }
+  function updateHandoffPreview() {
+    if(!handoff?.context) return
+    const draft=handoff
+    clearTimeout(previewTimer)
+    get('handoff-context').textContent='正在核对本轮交接资料…'
+    previewTimer=setTimeout(()=>{if(handoff===draft) readHandoffPreview(draft)},350)
   }
   get('handoff-editor').oninput = updateHandoffPreview
   async function draftHandoff(run) {
@@ -3174,7 +4709,8 @@
     const original = input.value
     const preview = await action('preview', { message, handoff: run.id })
     if (!preview?.report || project?.id !== projectId || input.value !== original || handoff !== priorHandoff || !closeWorkflowPage()) return
-    handoff = { source: run.id, context: JSON.parse(preview.context), token: preview.token, draft: message }
+    get('handoff-allow-read').checked = false
+    handoff = { source: run.id, context: true, token: preview.token, draft: message }
     input.placeholder = messagePlaceholder
     input.value = message
     get('mode').value = 'review'
@@ -3203,16 +4739,19 @@
     const id = project.id
     const preview = await action('todo', { id: item.id, action: 'preview-resume' }, errorTarget)
     if (!preview || project?.id !== id || input.value.trim() || handoff || !closeWorkflowPage()) return
-    handoff = { todo: item.id, source: preview.source, previousMode: get('mode').value }
+    handoff = { todo: item.id, source: preview.source, token: preview.token, previousMode: get('mode').value }
     input.placeholder = '可补充要求，点击发送继续修复'
     get('mode').value = 'write'
     syncComposer()
     get('handoff').hidden = false
     get('handoff-editor').hidden = true
-    get('handoff-title').textContent = '继续修复待办 #' + item.id + ' · 失败运行 #' + preview.source
+    get('handoff-title').textContent = '继续修复待办 #' + item.id + ' · 失败运行 #' + preview.source +
+      (preview.isolated ? ' · 独立目录，确认后应用' : ' · 直接写入原项目' + (preview.human ? '，结束后确认' : ''))
     get('handoff-context').textContent = [
+      '写入位置  ' + preview.target + '\n' + (preview.parallel ? '并行审查' : '串行接力') + ' · 最多自动返工 ' + preview.reworkLimit + ' 次',
       '原始任务\n' + preview.task,
       preview.notes && '此前补充的要求\n' + preview.notes,
+      preview.contextUsage && contextSummary(preview.contextUsage),
       preview.context,
     ].filter(Boolean).join('\n\n')
     hidePanel()
@@ -3221,11 +4760,37 @@
     input.focus()
   }
 
+  const previewDrafts=new Map(),previewRuns=new Map()
+  async function selectedInBrowser(origin,data) {
+    const {inspectPreview}=await import('/assets/preview-ui.mjs')
+    if(project?.id!==origin.id)return
+    await inspectPreview({project:origin,data,api,
+      back:()=>window.chrome.webview.postMessage({kind:'browser-open'}),
+      onDraft(message,mode) {
+        const input=get('message')
+        const prior=input.value.trim()
+        if(project?.id!==origin.id || sending || handoff || prior&&!/^@(Codex|Claude|DSH|Antigravity)$/i.test(prior))
+          throw Error('请先处理当前草稿或交接，再为本次点选派活。')
+        if(!closeWorkflowPage())throw Error('请先保存画布后再操作。')
+        closeGitReview()
+        closeRecords()
+        input.value=message
+        get('mode').value=mode
+        composerModeChosen=true
+        previewDrafts.set(origin.id,{message,ticket:data.ticket})
+        syncComposer()
+        rememberProjectView()
+        input.focus()
+      }})
+  }
   get('composer').onsubmit = async event => {
     event.preventDefault()
     if (!project || sending || get('send').disabled) return
     const input = get('message')
     const sent = input.value
+    const suggested = adoptedDraft?.project===project.id && (adoptedDraft.value.kind==='resume'
+      ? adoptedDraft.value.todo===handoff?.todo && !sent
+      : !handoff && adoptedDraft.value.text===sent) ? adoptedDraft : undefined
     const origin = project
     const projectId = origin.id
     sending = true
@@ -3234,10 +4799,22 @@
     try {
       const mode = get('mode').value
       const draft = handoff
+      if (draft?.context && draft.previewKey!==JSON.stringify(handoffRequest()) && !await readHandoffPreview(draft)) {
+        if(handoff===draft) get('handoff-preview').open=true
+        return
+      }
       const result = handoff?.todo
-        ? await action('todo', { action: 'resume', id: handoff.todo, source: handoff.source, note: sent, mode })
+        ? await action('todo', { action: 'resume', id: handoff.todo, source: handoff.source, token: handoff.token, note: sent, mode })
         : await action('run', { message: sent, handoff: handoff?.source, handoffReport: handoff?.context ? handoffReport() : undefined,
-          previewToken: handoff?.token, mode })
+          allowRead:Boolean(handoff?.context && get('handoff-allow-read').checked), previewToken: handoff?.token, branch: handoff?.branch, mode })
+      const inspection=previewDrafts.get(projectId)
+      if(result?.id&&inspection&&sent.includes(inspection.message.split('\n').at(-1))) {
+        previewRuns.set(result.id,inspection.ticket)
+        previewDrafts.delete(projectId)
+        void refresh()
+      }
+      if(result?.id && suggested) suggestionEvent(suggested,'sent',result.id)
+      if(result && adoptedDraft?.project===projectId) adoptedDraft=undefined
       if (result && project.id === projectId) {
         if (input.value === sent) input.value = ''
         clearHandoff()
@@ -3251,13 +4828,9 @@
           view.draft = { text, mode: draft?.todo ? draft.previousMode : view.draft.mode, modeChosen: Boolean(text && view.draft.modeChosen) }
           persistProjectView(origin, view)
         }
-      } else if (draft?.token && project.id === projectId && handoff === draft) {
-        const preview = await api('preview', { project: projectId, message: sent, handoff: draft.source, mode }).catch(() => null)
-        if (preview && preview.token !== draft.token && handoff === draft) {
-          Object.assign(draft, { context: JSON.parse(preview.context), token: preview.token })
-          updateHandoffPreview()
-          get('handoff-preview').open = true
-        }
+      } else if (draft?.context && project.id === projectId && handoff === draft) {
+        await readHandoffPreview(draft)
+        get('handoff-preview').open = true
       }
     } finally { sending = false; refresh() }
   }
@@ -3266,6 +4839,8 @@
       suggestionJob?.value && suggestionJob.key === suggestionTarget()?.key && !get('message').value && !handoff && !sending) {
       event.preventDefault()
       const suggestion = suggestionJob.value
+      suggestionEvent(suggestionJob,'adopted')
+      adoptedDraft=suggestionJob
       dismissedSuggestion = suggestionJob.key
       if (suggestion.kind === 'resume') {
         const item = current.todos.find(todo => todo.id === suggestion.todo && todo.state === 'open')
@@ -3276,7 +4851,11 @@
       syncComposer()
       return
     }
-    if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') get('composer').requestSubmit()
+    if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.isComposing || event.keyCode === 229) return
+    if (workbenchSettings.sendKey === 'enter' ? !event.ctrlKey && !event.metaKey : event.ctrlKey || event.metaKey) {
+      event.preventDefault()
+      if (!event.repeat && !sending && !get('send').disabled) get('composer').requestSubmit()
+    }
   }
   get('todo-toggle').onclick = event => {
     if (event.currentTarget.getAttribute('aria-expanded') === 'true') hidePanel(true)
@@ -3297,11 +4876,55 @@
       editingConstraint === id && get('constraint-text').value === text) resetConstraintEditor()
   }
   get('cancel-constraint').onclick = resetConstraintEditor
+  let positionsReady=false,lastPosition
+  function rememberPosition(){
+    if(!positionsReady||!window.chrome?.webview||!project)return
+    const canvas=workflowView?.pane==='run'
+    const position={project:project.id,cwd:project.cwd}
+    if(selectedRun) Object.assign(position,{target:'run',id:selectedRun})
+    else if(canvas){
+      const id=Number(get('canvas-run-picker').value)
+      if(!id)return
+      const stage=Array.from(get('canvas-nodes').querySelectorAll('.canvas-card[data-special="false"]')).findIndex(card=>card.dataset.selected==='true')
+      Object.assign(position,{target:'canvas',id,stage:stage>=0?stage:undefined,
+        round:get('canvas-rounds').querySelector('[aria-pressed="true"]')?.dataset.attempt})
+    } else if(gitReviewView) Object.assign(position,{target:'review',id:gitReviewView.relay.id})
+    const encoded=JSON.stringify(position)
+    if(lastPosition!==encoded)try{localStorage.setItem(taskKey,encoded);lastPosition=encoded}catch{}
+  }
+  async function restorePosition(last){
+    let saved
+    try {
+      if(window.chrome?.webview)saved=JSON.parse(localStorage.getItem(taskKey))
+    }catch{}
+    const target=saved?.project===last.id&&saved.cwd===last.cwd&&Number.isSafeInteger(saved.id)&&saved.id>0?saved.target:null
+    await selectProject(last,{restoreRecords:!target})
+    if(project?.id!==last.id||!target||workflowView||gitReviewView||selectedRun)return
+    if(target==='run'){
+      const run=await projectRun(last.id,saved.id)
+      if(project?.id===last.id)showPanel(run,get('open-conversation'))
+    }else if(target==='canvas') {
+      await showWorkflowCanvas(undefined,saved.id,undefined,saved.stage)
+      if(project?.id===last.id&&workflowView?.pane==='run'&&Number(get('canvas-run-picker').value)===saved.id)
+        Array.from(get('canvas-rounds').children).find(item=>item.dataset.attempt===saved.round)?.click()
+    }else if(target==='review'){
+      const relay=current?.relays?.find(item=>item.id===saved.id)
+      if(relay?.isolated&&['waiting','confirmed','rejected','revised'].includes(relay.status)) await showGitReview(relay,get('open-conversation'))
+    }
+  }
   const events = new EventSource('/api/events')
-  events.onmessage = () => { refresh(); void refreshProjectMemory() }
+  events.onmessage = () => { refresh(); void refreshProjectMemory(); taskCenter?.changed() }
   if (window.chrome?.webview) {
-    import('/assets/desktop-ui.mjs').then(({ connectDesktop }) => connectDesktop(() => project))
+    import('/assets/desktop-ui.mjs').then(({ connectDesktop }) => connectDesktop(() => project,selectedInBrowser,()=>{
+      rememberProjectView()
+      rememberPosition()
+      return !workflowView?.editingCanvas||!workflowView.canvas||workflowView.canvas.canLeaveCanvas()
+    },()=>workbenchSettings))
       .catch(error => { get('status').textContent = error.message })
+  }
+  if(window.chrome?.webview){
+    setInterval(rememberPosition,600)
+    window.addEventListener('pagehide',rememberPosition)
   }
   window.addEventListener('pagehide', rememberProjectView)
   void readAgentSettings().catch(() => {})
@@ -3309,10 +4932,11 @@
   Promise.all([projectList(), readWorkbenchSettings().catch(() => {})])
     .then(([items]) => {
       let lastProject
-      try { lastProject = Number(localStorage.getItem('workbench-project')) } catch {}
+      try { lastProject = Number(localStorage.getItem(projectKey)) } catch {}
+      if(!lastProject&&splitPane)lastProject=Number(paneParams.get('project'))
       const last = items.find(item => item.id === lastProject) || items[0]
-      if (last) return selectProject(last)
-    })
+      if (last) return restorePosition(last)
+    }).finally(()=>{positionsReady=true})
     .catch(error => { get('status').textContent = error.message })
 </script>
 </html>

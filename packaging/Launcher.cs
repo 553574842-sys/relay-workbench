@@ -6,12 +6,14 @@ using System.IO.Compression;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 
 [assembly: AssemblyTitle("Relay Workbench")]
 [assembly: AssemblyProduct("Relay Workbench")]
-[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
 
 internal static class Launcher
 {
@@ -31,7 +33,7 @@ internal static class Launcher
                 try { acquired = startup.WaitOne(TimeSpan.FromSeconds(60)); }
                 catch (AbandonedMutexException) { acquired = true; }
                 if (!acquired) throw new InvalidOperationException("等待工作台启动超时。");
-                try { EnsureServer(appDirectory, url, port); }
+                try { EnsureServer(appDirectory, url, port, openWindow); }
                 finally { startup.ReleaseMutex(); }
             }
             if (openWindow) OpenDesktop(url, Unpack(appDirectory), appDirectory);
@@ -76,23 +78,43 @@ internal static class Launcher
         return port;
     }
 
-    private static void EnsureServer(string appDirectory, string url, int port)
+    private static void EnsureServer(string appDirectory, string url, int port, bool interactive)
     {
+        string exe = Path.GetFullPath(Assembly.GetExecutingAssembly().Location);
+        string location;
+        using (var sha = SHA256.Create())
+            location = BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(exe.ToUpperInvariant()))).Replace("-", "").ToLowerInvariant();
+        string updates = Path.Combine(appDirectory, "updates", location);
+        string binding = Path.Combine(updates, "data-location.txt");
+        string data = Environment.GetEnvironmentVariable("WORKBENCH_DATA");
+        bool bind = String.IsNullOrEmpty(data);
+        if (bind)
+        {
+            if (File.Exists(binding))
+            {
+                data = File.ReadAllText(binding);
+                if (!Path.IsPathRooted(data) || !File.Exists(Path.Combine(data, "workbench.sqlite")))
+                    throw new InvalidOperationException("找不到更新前的项目数据库，已停止启动。请检查 " + binding);
+            }
+            else
+            {
+                data = BuildInfo.ExistingDataDirectory;
+                if (String.IsNullOrEmpty(data)) data = Path.Combine(appDirectory, "data");
+                else if (!File.Exists(Path.Combine(data, "workbench.sqlite")))
+                    throw new InvalidOperationException("找不到绑定的项目数据库。请检查 " + data);
+            }
+        }
+
+        data = Path.GetFullPath(data);
+        string identity;
+        using (var sha = SHA256.Create())
+            identity = BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(data.TrimEnd('\\', '/').ToUpperInvariant()))).Replace("-", "").ToLowerInvariant();
         if (HasListener(port))
         {
-            if (IsWorkbench(url)) return;
-            throw new InvalidOperationException("端口 " + port + " 已有服务，无法识别为当前版本的 Relay Workbench。");
+            if (IsWorkbench(url, identity, interactive)) return;
+            if (HasListener(port)) throw new InvalidOperationException("端口 " + port + " 已被占用，无法确认服务版本。请保存任务并关闭旧服务，或重启电脑后重新打开新版。");
         }
-
         string runtime = Unpack(appDirectory);
-        string data = Environment.GetEnvironmentVariable("WORKBENCH_DATA");
-        if (String.IsNullOrEmpty(data))
-        {
-            data = BuildInfo.ExistingDataDirectory;
-            if (String.IsNullOrEmpty(data) || !File.Exists(Path.Combine(data, "workbench.sqlite")))
-                data = Path.Combine(appDirectory, "data");
-        }
-
         var start = new ProcessStartInfo(Path.Combine(runtime, "node.exe"), "server.mjs")
         {
             WorkingDirectory = Path.Combine(runtime, "workbench"),
@@ -100,14 +122,24 @@ internal static class Launcher
             CreateNoWindow = true
         };
         start.EnvironmentVariables["WORKBENCH_PORT"] = port.ToString(CultureInfo.InvariantCulture);
-        start.EnvironmentVariables["WORKBENCH_DATA"] = Path.GetFullPath(data);
+        start.EnvironmentVariables["WORKBENCH_DATA"] = data;
+        start.EnvironmentVariables["WORKBENCH_BUNDLE"] = BuildInfo.BundleHash;
+        start.EnvironmentVariables["WORKBENCH_SOURCE"] = BuildInfo.SourceVersion;
+        start.EnvironmentVariables["WORKBENCH_EXE"] = exe;
+        start.EnvironmentVariables["WORKBENCH_RELEASE"] = BuildInfo.ReleaseVersion;
+        start.EnvironmentVariables["WORKBENCH_UPDATE_ROOT"] = updates;
+        start.EnvironmentVariables["WORKBENCH_BIND_DATA"] = bind ? "1" : "0";
+        string tool = Path.Combine(updates, "tools", "ai-usagebar.exe");
+        if (String.IsNullOrEmpty(Environment.GetEnvironmentVariable("WORKBENCH_USAGEBAR")) &&
+            !File.Exists(Path.Combine(runtime, "tools", "ai-usagebar.exe")) && File.Exists(tool))
+            start.EnvironmentVariables["WORKBENCH_USAGEBAR"] = tool;
         start.EnvironmentVariables["PATH"] += Path.PathSeparator + runtime;
         using (Process service = Process.Start(start))
         {
             var elapsed = Stopwatch.StartNew();
             while (elapsed.Elapsed < TimeSpan.FromSeconds(20))
             {
-                if (IsWorkbench(url)) return;
+                if (IsWorkbench(url, identity, false)) return;
                 if (service.HasExited)
                     throw new InvalidOperationException("工作台启动失败，退出码 " + service.ExitCode + "。数据目录：" + data);
                 Thread.Sleep(150);
@@ -133,22 +165,24 @@ internal static class Launcher
         }
     }
 
-    private static bool IsWorkbench(string url)
+    private static bool IsWorkbench(string url, string identity, bool interactive)
     {
-        var request = (HttpWebRequest)WebRequest.Create(url);
+        var request = (HttpWebRequest)WebRequest.Create(url + "/api/instance");
         request.Proxy = null;
         request.AllowAutoRedirect = false;
-        request.Timeout = 1500;
-        request.ReadWriteTimeout = 1500;
+        request.Timeout = request.ReadWriteTimeout = 2000;
+        string version;
         try
         {
             using (var response = (HttpWebResponse)request.GetResponse())
-            using (var reader = new StreamReader(response.GetResponseStream()))
             {
-                var prefix = new char[65536];
-                var html = new string(prefix, 0, reader.ReadBlock(prefix, 0, prefix.Length));
-                return response.StatusCode == HttpStatusCode.OK
-                    && html.Contains("id=\"open-workflow-canvas\"") && html.Contains("id=\"projects\"");
+                version = response.Headers["X-Relay-Bundle"];
+                if (String.IsNullOrEmpty(version)) return false;
+                if (identity != response.Headers["X-Relay-Data"])
+                    throw new InvalidOperationException("此端口的工作台使用另一个数据目录。已保留原服务，请核对数据目录和端口。");
+                if (version == BuildInfo.BundleHash) return true;
+                if (response.Headers["X-Relay-State"] != "idle")
+                    throw new InvalidOperationException("旧版工作台有任务或窗口在使用。请等待任务完成，关闭所有旧窗口后再打开新版。");
             }
         }
         catch (WebException error)
@@ -156,7 +190,22 @@ internal static class Launcher
             if (error.Response != null) error.Response.Dispose();
             return false;
         }
-        catch (IOException) { return false; }
+        if (!interactive || MessageBox.Show("旧版服务已空闲。现在关闭旧服务并启动新版？项目数据将保留。", "升级 Relay Workbench",
+            MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            throw new InvalidOperationException("旧版服务已保留。请双击新版工作台并确认升级。");
+        var stop = (HttpWebRequest)WebRequest.Create(url + "/api/upgrade");
+        stop.Proxy = null;
+        stop.AllowAutoRedirect = false;
+        stop.Timeout = 5000;
+        stop.Method = "POST";
+        stop.Headers["Origin"] = url;
+        stop.Headers["X-Workbench"] = "1";
+        var bytes = Encoding.UTF8.GetBytes("{\"bundle\":\"" + version + "\",\"identity\":\"" + identity + "\"}");
+        stop.ContentLength = bytes.Length;
+        using (var stream = stop.GetRequestStream()) stream.Write(bytes, 0, bytes.Length);
+        using (var response = (HttpWebResponse)stop.GetResponse()) { }
+        for (int i = 0; i < 40 && HasListener(request.RequestUri.Port); i++) Thread.Sleep(100);
+        return false;
     }
 
     private static string Unpack(string appDirectory)

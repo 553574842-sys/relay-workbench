@@ -4,6 +4,20 @@ const historyLimit = 12
 const uncompressed = 6
 const statusText = { done: '已完成', failed: '失败', interrupted: '已停止' }
 
+// Filter only the copy sent to the model. If an edited summary cannot be split
+// reliably at the original run boundaries, keep the whole thing in history only.
+export function currentSummaries(summaries, stale) {
+  return summaries.flatMap(item => {
+    const runs = item.runs.filter(id => !stale(id))
+    if (runs.length === item.runs.length) return [item]
+    if (!runs.length) return []
+    const blocks = item.summary.split(/\n\n(?=#\d+ \S+ · [^\n]+\n)/)
+    if (blocks.length !== item.runs.length || blocks.some((text, i) => !text.startsWith('#' + item.runs[i] + ' '))) return []
+    const summary = blocks.filter((_, i) => !stale(item.runs[i])).join('\n\n')
+    return [{ ...item, runs, summary }]
+  })
+}
+
 export function createProjectHistory(db) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS history_summaries (

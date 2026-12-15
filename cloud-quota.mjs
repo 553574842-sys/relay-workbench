@@ -85,8 +85,11 @@ async function query(dataDir, vendor, args, makeRows, login) {
   while (true) {
     try {
       const { stdout } = await execute(command, commandArgs, options)
-      const rows = makeRows(JSON.parse(stdout.trim()))
-      return { rows, updatedAt: new Date().toISOString(), message: rows.length ? '' : '当前账号未返回可显示的套餐额度。' }
+      const payload = JSON.parse(stdout.trim())
+      const rows = makeRows(payload)
+      const account = payload?.accountId ?? payload?.account_id ?? payload?.uid
+      const masked = /^[0-9]{7,32}$/.test(String(account)) ? ' · 尾号 ' + String(account).slice(-4) : ' · 未返回账号标识'
+      return { rows, identity: (isBailian ? '百炼 CLI 当前登录身份' : '火山方舟 CLI 当前登录身份') + masked, updatedAt: new Date().toISOString(), message: rows.length ? '' : '当前账号未返回可显示的套餐额度。' }
     } catch (error) {
       const detail = String(error.stderr || '') + '\n' + String(error.stdout || '')
       const forbidden = /access.?denied|forbidden|not.?authori[sz]ed/i.test(detail)
@@ -106,13 +109,18 @@ async function query(dataDir, vendor, args, makeRows, login) {
   }
 }
 
-export async function readCloudQuotaCards(dataDir, bailian) {
+export function quotaRouteInfo(route) {
+  if (!route?.id?.startsWith('cc-switch:')) return '当前 Claude 路由未关联此套餐。'
+  return ['Claude Code 路由', route.label, route.model, '账号关联未核实，套餐余量不能证明路由可用。'].filter(Boolean).join(' · ')
+}
+
+export async function readCloudQuotaCards(dataDir, route) {
   const [ba, ark] = await Promise.all([
     query(dataDir, bailianId, ['usage', 'token-plan', '--output', 'json', '--quiet'], bailianQuotaRows, '请登录当前 Token Plan 所属的百炼控制台账号。'),
     query(dataDir, arkId, ['usage', 'plan', '--format', 'json'], arkQuotaRows, '请在火山方舟官方 CLI 登录要监控的套餐账号。'),
   ])
   return [
-    { id: bailianId, vendor: bailianId, name: '阿里云百炼 Token Plan', ...(bailian && { agent: 'Claude Code' }), ...ba },
+    { id: bailianId, vendor: bailianId, name: '阿里云百炼 Token Plan', routeInfo: quotaRouteInfo(route), ...ba },
     { id: arkId, vendor: arkId, name: '火山方舟', ...ark },
   ]
 }

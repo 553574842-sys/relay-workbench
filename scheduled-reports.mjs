@@ -66,7 +66,7 @@ function parseConfig(input) {
     sourceToken: tokenReference(input.sourceToken, '取数密钥变量'), deliveryToken: tokenReference(input.deliveryToken, '投递密钥变量') }
 }
 
-function matchArticles(rows, query) {
+export function matchArticles(rows, query) {
   const normalize = value => value.normalize('NFKC').toLowerCase()
   const terms = [...new Set(normalize(query).split(/[\s,，、]+/u).filter(Boolean))].slice(0, 12)
   return rows.flatMap(row => {
@@ -89,7 +89,7 @@ function authorization(name) {
   return { authorization: 'Bearer ' + token }
 }
 
-async function request(fetcher, url, options, label) {
+export async function request(fetcher, url, options, label) {
   const headers = { ...options.headers, ...authorization(options.token) }
   let response
   try {
@@ -105,7 +105,7 @@ async function request(fetcher, url, options, label) {
   return response
 }
 
-async function readData(response) {
+export async function readData(response) {
   const parts = []
   let bytes = 0
   if (!response.body) throw Error('数据接口没有返回 JSON。')
@@ -118,7 +118,7 @@ async function readData(response) {
   catch { throw Error('数据接口没有返回有效 JSON。') }
 }
 
-function formatReport(config, data, references) {
+export function formatReport(config, data, references) {
   const raw = JSON.stringify(data, null, 2)
   const preview = raw.slice(0, 10000)
   const count = Array.isArray(data) ? '返回 ' + data.length + ' 条记录。'
@@ -132,7 +132,7 @@ function formatReport(config, data, references) {
   ].filter(Boolean).join('\n\n')
 }
 
-export function createScheduledReports(db, { fetcher = fetch, generate } = {}) {
+export function createScheduledReports(db, { fetcher = fetch, generate, onChange } = {}) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS report_workflows (
       id INTEGER PRIMARY KEY, project INTEGER NOT NULL REFERENCES projects(id),
@@ -232,6 +232,7 @@ export function createScheduledReports(db, { fetcher = fetch, generate } = {}) {
     let running
     function record(status, error = null) {
       saveRun.run(status, JSON.stringify(steps), report, error, status === 'running' ? null : Date.now(), id)
+      onChange?.()
     }
     async function step(name, work) {
       running = steps.find(item => item.name === name)

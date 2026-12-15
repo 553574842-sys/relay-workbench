@@ -19,6 +19,22 @@ test('uses existing defaults and saves a section without replacing other prefere
   } finally { db.close() }
 })
 
+test('keeps tool and task presets across restarts and validates the whole save before writing', () => {
+  const db = new DatabaseSync(':memory:')
+  try {
+    const saved = { presetTask:'review', presetAgent:'Claude', terminalSize:16, terminalLines:500,
+      previewZoom:125, sendKey:'enter', suggestions:false, chatSize:18 }
+    const settings = createWorkbenchSettings(db)
+    settings.save(saved)
+    settings.save({reworkLimit:1})
+    for (const value of [{presetTask:'write'},{presetAgent:'other'},{terminalSize:99},{terminalLines:-1},
+      {previewZoom:0},{sendKey:'bad'},{suggestions:'true'},{chatSize:'18'},{model:'other'}]) {
+      assert.throws(()=>settings.save({defaultMode:'write',...value}))
+    }
+    assert.deepEqual(createWorkbenchSettings(db).read(),{...saved,defaultMode:'review',collapseSteps:false,reworkLimit:1})
+  } finally { db.close() }
+})
+
 test('applies the saved retry limit to sequential and parallel review failures', () => {
   const steps = [
     { agent: 'codex', mode: 'write', task: '修复测试' },

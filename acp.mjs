@@ -1,4 +1,5 @@
 import { relative, resolve } from 'node:path'
+import { ConnectionError } from './agent-connections.mjs'
 import { createInterface } from 'node:readline'
 import { agentLauncher, defaultDshDesktop, spawnAgent } from './agent-launchers.mjs'
 import { MissingProjectTestEvidence, projectTests, testEvidence, testResult } from './project-tests.mjs'
@@ -21,6 +22,21 @@ function launchAcp(name, launcher, { cwd, mode, verifyTests, connection }) {
     env.AGY_CLI_DISABLE_AUTO_UPDATE = '1'
   }
   return spawnAgent(launcher, args, { cwd, env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
+}
+
+export async function confirmAcpModel(request, sessionId, session, model) {
+  if(!model)return
+  const option=session?.configOptions?.find(entry=>entry.category==='model'||entry.id==='model')
+  const fail=()=>new ConnectionError('model','当前 Agent 未确认指定模型，请核对支持的模型 ID。未发送任务。')
+  if(!option) {
+    if(session?.models?.currentModelId===model)return
+    throw fail()
+  }
+  if(option.currentValue===model)return
+  const available=option.options?.flatMap(entry=>entry.options??[entry])||[]
+  if(!available.some(entry=>entry.value===model))throw fail()
+  const answer=await request('session/set_config_option',{sessionId,configId:option.id,value:model})
+  if(!answer?.configOptions?.some(entry=>entry.id===option.id&&entry.currentValue===model))throw fail()
 }
 
 async function configureMode(name, request, sessionId, session, readOnly) {
@@ -114,6 +130,7 @@ async function runAcpSession(name, options, testTool) {
     ? (launcher.kind === 'dsh-desktop' ? launcher : defaultDshDesktop()) : null
   const useJestTool = Boolean(jestLauncher)
   const child = launchAcp(name, launcher, { ...options, verifyTests: Boolean(plan) })
+  options.onChild?.(child)
   const prompt = testTool
     ? `${options.prompt}\n\nMake only the requested changes in the selected workspace. After the last edit, use the run_full_test_suite tool from the workbench_tests MCP server, with no arguments. This executes the actual full project suite. Use its command, exit status and counts as your verification evidence. Use the MCP tool for the suite and do not request elevated terminal permissions. Only mark a test-required todo complete after this tool reports passing tests.`
     : useJestTool
@@ -261,7 +278,9 @@ async function runAcpSession(name, options, testTool) {
         }
       } else {
         const input = call.rawInput == null ? '' : JSON.stringify(call.rawInput)
-        accepted = await options.approve([call.title || `${label} 请求执行工具`, input].filter(Boolean).join('\n'))
+        if (input && input!=='{}' || call.title && !/请求执行工具|^tool$/i.test(call.title))
+          accepted = await options.approve([call.title,input].filter(Boolean).join('\n'),'tool')
+        else options.progress(label+' 未提供具体操作，授权请求已拒绝。')
       }
     }
     const selected = accepted && !options.signal.aborted ? allow : deny
@@ -314,7 +333,8 @@ async function runAcpSession(name, options, testTool) {
     sessionId = method ? options.session : session?.sessionId
     if (!sessionId) throw new Error(`${label} 未返回会话 ID。`)
     await configureMode(name, request, sessionId, session, readOnly)
-    options.saveSession(sessionId)
+    await confirmAcpModel(request,sessionId,session,options.connection?.pinnedModel)
+    options.saveSession(sessionId,method==='session/load'?'load':method?'resume':options.session?'restart':'new')
     if (options.signal.aborted) return { cancelled: true }
     options.progress(`${label} 会话已连接`)
     running = true

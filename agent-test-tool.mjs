@@ -2,24 +2,31 @@ import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
-import { join } from 'node:path'
-import { projectTests, testEvidence, testResult } from './project-tests.mjs'
+import { dirname, join } from 'node:path'
+import { existsSync } from 'node:fs'
+import { MissingProjectTestEvidence, projectTests, testEvidence, testResult } from './project-tests.mjs'
 import { redactConnectionText } from './agent-connections.mjs'
 
 const serverName = 'workbench_tests'
 const toolName = 'run_full_test_suite'
 export const projectTestToolName = `mcp__${serverName}__${toolName}`
 
-function runSuite(cwd, signal, progress) {
-  const { command, framework } = projectTests(cwd)
-  const [file, args] = command === 'npm.cmd test'
+export function runSuite(cwd, signal, progress, suite='auto') {
+  const { command, framework } = projectTests(cwd,undefined,suite)
+  const npm=join(dirname(process.execPath),'node_modules','npm','bin','npm-cli.js')
+  const [file, args] = command.startsWith('npm') && existsSync(npm)
+    ? [process.execPath,[npm,'test']]
+    : command === 'npm.cmd test'
     ? [join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe'), ['/d', '/s', '/c', 'npm.cmd test']]
     : command === 'npm test' ? ['npm', ['test']]
       : [process.execPath, command.slice('node '.length).split(' ')]
   progress(command)
 
   return new Promise((resolve, reject) => {
-    const child = spawn(file, args, { cwd, env: { ...process.env, CI: '1' }, signal, windowsHide: true,
+    // A child suite owns its own TAP stream even when the workbench runs under node --test.
+    const env={...process.env,CI:'1'}
+    delete env.NODE_TEST_CONTEXT
+    const child = spawn(file, args, { cwd, env, signal, windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'], timeout: 10 * 60 * 1000 })
     let output = '', startError
     for (const stream of [child.stdout, child.stderr]) {
@@ -118,12 +125,13 @@ export async function createAgentTestTool({ cwd, signal, progress, connection },
       if (failure) throw failure
       if (pending) throw Error(`${label} 的完整测试尚未结束。待办保留为未完成。`)
       if (!proof) {
-        if (required) throw Error(`${label} 未运行工作台的完整测试。待办保留为未完成。`)
+        if (required) throw new MissingProjectTestEvidence(`${label} 未运行工作台的完整测试。待办保留为未完成。`)
         return {}
       }
       const evidence = testEvidence(label, proof.command, proof.result, proof.framework)
-      if (required && !proof.result.counts) throw Error(`${label} 的测试命令没有返回可核验的用例统计。`)
-      return { testEvidence: evidence, testsVerified: Boolean(proof.result.counts) }
+      if (required && !proof.result.counts) throw new MissingProjectTestEvidence(`${label} 的测试命令没有返回可核验的用例统计。`)
+      return { testEvidence: evidence, testsVerified: Boolean(proof.result.counts),
+        testExecution: { command:proof.command, exitCode:Number(proof.result.exit), log:proof.result.log } }
     },
     close() {
       controller.abort()

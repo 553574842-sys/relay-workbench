@@ -30,7 +30,7 @@ export function createMemoryJobs(db, memory, isBusy, changed, idleMs = 750) {
         AND EXISTS(SELECT 1 FROM run_connections c WHERE c.run = failure.run AND c.tests = 'failed')))
   `)
   const reportOf = row => JSON.parse(row?.report || '{}')
-  let timer
+  let timer, closed = false
 
   function prepareRelay(project, batch) {
     if (!db.prepare("SELECT id FROM relay_batches WHERE project = ? AND id = ? AND status IN ('done','waiting','confirmed')").get(project, batch)) return
@@ -85,7 +85,7 @@ export function createMemoryJobs(db, memory, isBusy, changed, idleMs = 750) {
   }
 
   function wake() {
-    if (timer) return
+    if (closed || timer) return
     timer = setTimeout(() => {
       timer = undefined
       const jobs = pending.all()
@@ -134,5 +134,10 @@ export function createMemoryJobs(db, memory, isBusy, changed, idleMs = 750) {
 
   const counts = db.prepare('SELECT status,count(*) AS count FROM project_memory_jobs WHERE project = ? GROUP BY status')
   const status = project => Object.fromEntries(counts.all(project).map(row => [row.status, row.count]))
-  return { wake, relay, backfill, record, status }
+  function close() {
+    closed = true
+    clearTimeout(timer)
+    timer = undefined
+  }
+  return { wake, relay, backfill, record, status, close }
 }

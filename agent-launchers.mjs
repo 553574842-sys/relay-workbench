@@ -217,6 +217,32 @@ function installedLaunchers(agent, registered) {
 
 const pathKey = file => windows ? file.toLowerCase() : file
 
+// Store updates move the CLI. Only follow a new registration in the same package
+// family and architecture, never a similarly named binary from PATH or npm.
+export function codexStoreUpdate(file, folders) {
+  const pattern = /^([a-z]:\\[^\\]+\\WindowsApps\\OpenAI\.Codex_)\d+\.\d+\.\d+\.\d+(_(?:x64|arm64|x86)__[a-z0-9]{13}\\app\\resources\\codex\.exe)$/i
+  const family = path => path.toLowerCase().replace(/_\d+\.\d+\.\d+\.\d+_/, '_')
+  if (!pattern.test(file)) return null
+  const paths = folders.map(folder => folder + '\\app\\resources\\codex.exe')
+    .filter(path => pattern.test(path) && family(path) === family(file) && path.toLowerCase() !== file.toLowerCase())
+  return paths.length === 1 ? paths[0] : null
+}
+
+export async function repairCodexLauncher(db) {
+  if (!windows || explicitLauncher('codex')) return false
+  const saved = db.prepare("SELECT file FROM agent_launchers WHERE agent='codex' AND kind='binary'").get()
+  if (!saved || !/\\WindowsApps\\OpenAI\.Codex_/i.test(saved.file)) return false
+  try { statSync(saved.file); return false } catch (error) { if (error.code !== 'ENOENT') return false }
+  const registered = await windowsInstallations()
+  const file = codexStoreUpdate(saved.file, registered.codex || [])
+  const launcher = fileLauncher('codex', file)
+  if (!launcher) return false
+  const version = await versionOf('codex', launcher).catch(() => null)
+  if (!version || !isFile(file) || isFile(saved.file)) return false
+  return Boolean(db.prepare("UPDATE agent_launchers SET file=?,version=? WHERE agent='codex' AND kind='binary' AND file=?")
+    .run(file, version, saved.file).changes)
+}
+
 function managedLaunchers(agent, folder) {
   if (!folder || !npmPackages[agent]) return []
   const path = join(folder, agent)

@@ -71,7 +71,7 @@ export function createWorkflows(db, prepareSteps) {
   const batchState = db.prepare(`
     SELECT b.id, b.steps, b.name, b.human, b.status, min(m.run) AS first, max(m.run) AS last, max(m.attempt) AS attempt,
       json_type(c.setup, '$.workspace') = 'object' AS isolated, json_extract(c.setup, '$.parallel') AS parallel,
-      json_extract(g.summary, '$.error') AS reviewError
+      json_extract(c.setup, '$.delegation') AS delegation, json_extract(g.summary, '$.error') AS reviewError
     FROM relay_batches b LEFT JOIN relay_members m ON m.batch = b.id
     LEFT JOIN relay_checkpoints c ON c.batch = b.id LEFT JOIN relay_git_reviews g ON g.batch = b.id
     WHERE b.project = ? GROUP BY b.id HAVING max(m.run) >= ? OR b.status IN ('waiting','paused','running')
@@ -104,7 +104,7 @@ export function createWorkflows(db, prepareSteps) {
     if (typeof name !== 'string' || !name.trim() || name.trim().length > 100) throw new Error('分工名称不能为空或超过 100 字符。')
     if (!['write', 'review'].includes(mode) || typeof human !== 'boolean') throw new Error('无效的分工设置。')
     const steps = compiled?.steps ?? prepareSteps({ message, mode })
-    if (steps.length < 2) throw new Error('保存的分工需要至少两个 Agent 步骤。')
+    if (steps.length < 2 && steps[0]?.agent!=='localtest' && !compiled?.canvas.inputs) throw new Error('保存的分工需要至少两个 Agent 步骤。')
     const saved = data.id == null ? null : one.get(Number(data.id), project)
     if (data.id != null && !saved) throw Error('找不到这套分工。')
     if (data.isolated !== undefined && typeof data.isolated !== 'boolean') throw Error('无效的独立工作区设置。')
@@ -141,7 +141,7 @@ export function createWorkflows(db, prepareSteps) {
     const compiled = row.graph && compileCanvas(JSON.parse(row.graph))
     const steps = compiled ? compiled.steps : branching(prepareSteps(row), row.routes && JSON.parse(row.routes))
     return { steps, name: row.name, human: Boolean(row.human), isolated: Boolean(row.isolated),
-      parallel: Boolean(compiled?.canvas.parallel) }
+      parallel: Boolean(compiled?.canvas.parallel), canvas: compiled?.canvas }
   }
 
   function begin(project, steps, template, setup, cursor) {
@@ -248,7 +248,7 @@ export function createWorkflows(db, prepareSteps) {
   function saveGitReview(batch, review, replace = false) {
     const { patch = Buffer.alloc(0), ...summary } = review
     const update = replace ? ' ON CONFLICT(batch) DO UPDATE SET summary=excluded.summary, patch=excluded.patch WHERE applying=0' : ''
-    const result = db.prepare('INSERT INTO relay_git_reviews (batch,summary,patch) VALUES (?,?,?)' + update)
+    const result = db.prepare('INSERT INTO relay_git_reviews (batch,summary,patch) VALUES (?,?,coalesce(?,zeroblob(0)))' + update)
       .run(batch, JSON.stringify(summary), patch)
     if (!result.changes) throw Error('审阅补丁正在应用，无法更新。')
   }
@@ -265,6 +265,17 @@ export function createWorkflows(db, prepareSteps) {
     db.prepare('UPDATE relay_git_reviews SET applying=? WHERE batch=?').run(Number(applying), batch)
   }
 
+  // Keep the exact annotated patch readable, but never offer two applicable
+  // versions of the same review. Called in the transaction creating the child.
+  function linkRevision(project, batch, token, child, notes) {
+    const held = db.prepare("UPDATE relay_batches SET status='revised' WHERE project=? AND id=? AND status='waiting'")
+      .run(project, batch)
+    const linked = db.prepare(`UPDATE relay_git_reviews SET summary=json_set(summary,'$.revision',json(?))
+      WHERE batch=? AND applying=0 AND json_extract(summary,'$.token')=?`)
+      .run(JSON.stringify({ child, notes }), batch, token)
+    if (!held.changes || !linked.changes) throw Error('审阅状态已变化，请重新打开。')
+  }
+
   function reviewRuns(batch) {
     return db.prepare(`
       SELECT r.id,r.agent,rr.report,rc.tests FROM relay_members m JOIN runs r ON r.id=m.run
@@ -273,7 +284,7 @@ export function createWorkflows(db, prepareSteps) {
       ORDER BY m.stage,m.run
     `).all(batch).map(row => {
       const report = row.report && JSON.parse(row.report)
-      return { id: row.id, agent: row.agent, tests: row.tests, evidence: report?.verification, workspace: report?.reviewWorkspace,
+      return { id: row.id, agent: row.agent, tests: row.tests, evidence: report?.verification, workspace: report?.reviewWorkspace, position:report?.position,
         deferredTodos: report?.deferredTodos || [] }
     })
   }
@@ -282,6 +293,7 @@ export function createWorkflows(db, prepareSteps) {
     if (relay.status !== 'paused' || !relay.cursor) return
     const { stage, attempt, blocked } = relay.cursor
     return { stage, attempt, stopped: relay.stopped, mode: relay.steps[stage].mode,
+      ...(relay.setup.program && {program:true, token:relay.cursor.token,gate:relay.cursor.gate}),
       ...(blocked && { blocked: { code: blocked.code, message: blocked.message, resetAt: blocked.resetAt } }) }
   }
 
@@ -303,10 +315,11 @@ export function createWorkflows(db, prepareSteps) {
       const tree = saved?.reviewWorkspace?.tree || saved?.reviewTree
       if (tree) round.trees.add(tree)
       const test = recordedTest(saved, run.tests, detail && JSON.parse(detail))
-      round.runs.push({ ...run, test, evidence: test ? undefined : saved?.verification })
+      round.runs.push({ ...run, ...(saved?.browser && {browser:saved.browser}), ...(saved?.flowNode && {flowNode:saved.flowNode}), ...(saved?.localTest && {localTest:saved.localTest}), ...(relay.setup.delegation && {summary:saved?.summary,files:saved?.files,remaining:saved?.remaining}), test, evidence: test ? undefined : saved?.verification })
     }
     return {
       id: relay.id, name: relay.name, status: relay.status, human: Boolean(relay.human),
+      delegation:relay.setup.delegation, program:Boolean(relay.setup.program),
       isolated: Boolean(relay.setup.workspace), parallel: Boolean(relay.setup.parallel), steps: relay.steps,
       resume: pausedStep(relay),
       rounds: Array.from(byAttempt, ([attempt, { runs, trees }]) => ({
@@ -317,17 +330,19 @@ export function createWorkflows(db, prepareSteps) {
 
   function relays(project, runs) {
     const live = new Map(runs.map(run => [run.id, run]))
-    return batchState.all(project, runs[0]?.id ?? 0).map(({ steps, ...batch }) => {
+    return batchState.all(project, runs[0]?.id ?? 0).map(({ steps, delegation, ...batch }) => {
       const active = new Map(members.all(batch.id, batch.attempt).map(row => [row.stage, row]))
       const paused = batch.status === 'paused' && getCheckpoint(project, batch.id)
       return {
         ...batch,
+        ...(delegation && {delegation:JSON.parse(delegation)}),
         resume: paused ? pausedStep(paused) : undefined,
         steps: JSON.parse(steps).map((step, index) => {
           const run = active.get(index)
           const detail = live.get(run?.id)
           return {
             agent: step.agent, task: step.task, mode: step.mode, route: step.route, run: run?.id,
+            ...(step.suite && {suite:step.suite}), ...(step.op && {op:step.op}),
             status: run ? detail?.approval ? 'approval' : detail?.stopping ? 'stopping' : detail?.awaitingGrokBot ? 'waiting_external' : run.status
               : batch.status === 'running' || paused?.cursor?.stage === index ? 'queued' : 'skipped',
             progress: detail?.status === 'running' && !detail.approval ? detail.progress : undefined,
@@ -341,7 +356,7 @@ export function createWorkflows(db, prepareSteps) {
   const history = db.prepare(`SELECT m.run, f.detail FROM relay_members m JOIN runs r ON r.id=m.run
     LEFT JOIN relay_test_failures f ON f.run=m.run WHERE m.batch=? AND r.status IN ('done','failed') ORDER BY m.run`)
   return { list, save, remove, workflow, begin, add, finish, decide, relays, rounds, getCheckpoint, complete, resume, pause, restoreQuota,
-    isolatedWorkspace, saveGitReview, gitReview, setApplying, reviewRuns, addParallel, recordTestFailure, recordParallelBlock, latestParallelRuns, finishParallel,
+    isolatedWorkspace, saveGitReview, gitReview, setApplying, linkRevision, reviewRuns, addParallel, recordTestFailure, recordParallelBlock, latestParallelRuns, finishParallel,
     legacyQuotaRuns,
     history: id => history.all(id),
     busy: project => inProgress.get(project),
