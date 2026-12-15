@@ -126,6 +126,19 @@ export function connectionFailureText({ message, resetAt }) {
   return resetAt ? `${message} 重置时间 ${resetAt.replace('T', ' ').replace(/\.000Z$/, ' UTC')}。` : message
 }
 
+// Keep the original file order in the revision. Supplement new checkpoints
+// with named, opaque markers, including DSH's separate profile overrides.
+const dshFiles = [
+  ['config.yaml', 'YAML 主配置'], ['config.toml', 'TOML 主配置'],
+  ['.credentials.yaml', '本机登录凭据'], ['profiles/acp/cordis.yml', '后台配置'],
+  ['profiles/desktop/cordis.yml', '桌面配置'],
+]
+const dshOverrides = [
+  ['profiles/acp/cordis.patch.yml', '后台补充配置'],
+  ['profiles/desktop/cordis.patch.yml', '桌面补充配置'],
+]
+const dshInputs = [...dshFiles, ...dshOverrides]
+
 function nativeIdentity(agent, cwd) {
   const home = homedir()
   const codexHome = process.env.CODEX_HOME || join(home, '.codex')
@@ -135,7 +148,7 @@ function nativeIdentity(agent, cwd) {
   const files = {
     codex: [join(codexHome, 'config.toml'), join(codexHome, 'auth.json'), cwd && join(cwd, '.codex', 'config.toml')].filter((file, index) => index < 2 || file && existsSync(file)),
     claude: [join(claudeHome, 'settings.json'), join(claudeHome, '.credentials.json')],
-    dsh: ['config.yaml', 'config.toml', '.credentials.yaml', 'profiles/acp/cordis.yml', 'profiles/desktop/cordis.yml'].map(file => join(dshHome, file)),
+    dsh: dshFiles.map(([file]) => join(dshHome, file)),
     antigravity: ['settings.json', 'oauth_creds.json', 'google_accounts.json', 'config/settings.json'].map(file => join(agyHome, file)),
   }[agent]?.filter(Boolean) ?? []
   const tracked = files.map(file => configMarker(file, agent === 'codex' ?
@@ -148,7 +161,10 @@ function nativeIdentity(agent, cwd) {
       catch { return existsSync(file) }
     }))
   const secrets = env.filter(([key]) => /api.?key|token|password|secret/i.test(key)).map(([, value]) => value)
-  return { identity: [tracked, env], model, suggestionsCompatible: !customCodex, secrets }
+  const dshMarkers = agent === 'dsh' ? [
+    ...tracked, ...dshOverrides.map(([file]) => configMarker(join(dshHome, file))),
+  ].map(digest) : undefined
+  return { identity: [tracked, env], model, suggestionsCompatible: !customCodex, secrets, dshMarkers }
 }
 
 function bailianProfiles() {
@@ -188,19 +204,38 @@ export function connectionTimeline(db,agent,revision,check) {
   return { status:latest.status === 'done' ? 'recent' : 'issue', latest, verification }
 }
 
-// These fingerprints explain a rejection. Only the full revision can permit a resume.
+// A new checkpoint requires all its DSH markers as well as the full revision.
+// Legacy checkpoints retain their original strict revision comparison.
+export function sameRelayRoute(saved, current) {
+  if (!saved?.revision || saved.revision !== current.revision) return false
+  const markers = saved.parts?.dshMarkers
+  if (markers === undefined) return true
+  const actual = current.parts?.dshMarkers
+  return Array.isArray(markers) && Array.isArray(actual) &&
+    markers.length === dshInputs.length && actual.length === markers.length &&
+    dshInputs.every((_, index) => Boolean(markers[index]) && markers[index] === actual[index])
+}
 export function routeIssue(agent, label, saved, current) {
   if (current.problem) return { agent, message: label + ' · ' + current.problem.message }
   if (!saved?.revision) return { agent, message: label + ' 缺少原连接记录，不能自动续跑。' }
-  if (saved.revision === current.revision) return null
+  if (sameRelayRoute(saved, current)) return null
   const differences = []
   if (saved.route?.id !== current.id) differences.push('路由')
   if (saved.route?.model !== current.model) differences.push('模型')
   for (const [key, name] of Object.entries({ binary:'启动程序', selection:'连接选择', files:'配置或凭据文件', env:'运行环境' })) {
+    if (key === 'files' && agent === 'dsh' && saved.parts?.dshMarkers && current.parts?.dshMarkers) {
+      const changed = dshInputs.filter((_, i) => saved.parts.dshMarkers[i] !== current.parts.dshMarkers[i])
+      if (changed.length) {
+        differences.push(...changed.map(([, title]) => title))
+        continue
+      }
+    }
     if (saved.parts?.[key] && current.parts?.[key] && saved.parts[key] !== current.parts[key]) differences.push(name)
   }
   const reason = differences.length ? differences.join('、') + '发生变化' : '连接指纹变化，原记录不足以确定具体差异'
-  return { agent, message: label + ' · ' + reason + '。已保留断点，请核对并恢复原配置。' }
+  const missingModel = agent === 'dsh' && !saved.route?.model && !current.model && saved.route?.id === current.id
+    ? '路由名称相同，两次记录都没有具体模型，无法据此确认账号和模型一致。' : ''
+  return { agent, message: label + ' · ' + reason + '。' + missingModel + '已保留断点，请核对并恢复原配置。' }
 }
 
 export function createAgentConnections(db, dataDir, {grokConfig}={}) {
@@ -290,6 +325,7 @@ export function createAgentConnections(db, dataDir, {grokConfig}={}) {
     if (native) {
       const info = nativeIdentity(agent, cwd)
       parts.files = digest(info.identity[0])
+      if (info.dshMarkers) parts.dshMarkers = info.dshMarkers
       parts.env = digest(info.identity[1])
       if(agent==='grokbot'&&(grokConfig?.target||grokConfig?.scope)){
         parts.routine=digest(grokConfig)
@@ -316,7 +352,7 @@ export function createAgentConnections(db, dataDir, {grokConfig}={}) {
 
   function ready(agent, snapshot, cwd) {
     if (snapshot.problem) throw snapshot.problem
-    if (resolve(agent, cwd).revision !== snapshot.revision) throw new ConnectionError('route_changed', '此接力的连接配置已更改，请重新启动接力以使用新配置。')
+    if (!sameRelayRoute(snapshot, resolve(agent, cwd))) throw new ConnectionError('route_changed', '此接力的连接配置已更改，请重新启动接力以使用新配置。')
     if (snapshot.claudeDir) mkdirSync(snapshot.claudeDir, { recursive: true })
   }
 

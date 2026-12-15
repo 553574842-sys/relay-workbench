@@ -52,7 +52,7 @@ import { createSessionHistory } from './session-history.mjs'
 import { createSessionLinks } from './session-links.mjs'
 import { createConversationLearning, conversationCollector } from './conversation-learning.mjs'
 import { diffPage, resolveNotes, revisionSteps } from './review-notes.mjs'
-import { routeIssue, ConnectionError, connectionFailure, connectionFailureText, createAgentConnections, redactConnectionText } from './agent-connections.mjs'
+import { routeIssue, sameRelayRoute, ConnectionError, connectionFailure, connectionFailureText, createAgentConnections, redactConnectionText } from './agent-connections.mjs'
 import { applyGitReview, captureGitReview, checkGitReview, createGitReviewerWorkspace, createGitWorkspace, gitReviewAlreadyApplied,
   reviewedFile, validateRelayWorkspace, validateOriginalWorkspace, workspaceMatchesTree } from './git-workspace.mjs'
 
@@ -1478,7 +1478,7 @@ function launchParallelReviews(project, relay) {
     const execution = executionProject(project, workspace)
     const connection = connections.resolve(item.agent, execution.cwd)
     if (connection.problem) throw connection.problem
-    if (connection.revision !== setup.routes[item.agent].revision) {
+    if (!sameRelayRoute(setup.routes[item.agent], connection)) {
       throw new ConnectionError('route_changed', '原接力的 Agent 连接已更改，请恢复原配置后继续。')
     }
     return { stage, workspace, item, execution, connection }
@@ -1513,7 +1513,7 @@ function launchRecordedStep(project, relay) {
     ? '上次执行在结束前中断。请先核对当前已落盘的改动，保留已完成部分，再继续以下原任务。\n\n' + task : task }
   const selected = connections.resolve(item.agent, execution.cwd)
   const expected = setup.routes[item.agent]
-  const connection = selected.revision === expected.revision ? selected : {
+  const connection = sameRelayRoute(expected, selected) ? selected : {
     ...selected, ...expected.route, revision: expected.revision,
     problem: new ConnectionError('route_changed', '原接力的 Agent 连接已更改，请恢复原配置后继续。'),
   }
@@ -1736,7 +1736,7 @@ function reviseGitReview(project, data) {
   for (const { agent } of steps) {
     const selected = connections.resolve(agent, original.cwd)
     if (selected.problem) throw selected.problem
-    if (prior.routes[agent] && selected.revision !== prior.routes[agent].revision)
+    if (prior.routes[agent] && !sameRelayRoute(prior.routes[agent], selected))
       throw Error(stepLabels[agent].label + ' 的连接已更改，请恢复原配置后再返工。')
     routes[agent] = prior.routes[agent] ?? { revision: selected.revision, parts: selected.parts, route: connections.publicRoute(selected) }
   }
@@ -1861,7 +1861,7 @@ function resumeTodo(project, todo, data) {
   for (const [agent, saved] of Object.entries(template.routes)) {
     const current = connections.resolve(agent, template.target)
     if (current.problem) throw current.problem
-    if (current.revision !== saved.revision) throw Error(stepLabels[agent].label + ' 的原路由或模型已更改，请恢复原配置后继续。')
+    if (!sameRelayRoute(saved, current)) throw Error(stepLabels[agent].label + ' 的原路由或模型已更改，请恢复原配置后继续。')
   }
   db.prepare('UPDATE relay_todos SET notes = ? WHERE todo = ?').run(notes, todo.id)
   return launch(project, template.steps, todo.run, { ...todo, notes }, template)
@@ -2283,7 +2283,7 @@ export const server = createServer(async (req, res) => {
         for (const agent of new Set(relay.steps.slice(relay.cursor.stage).map(step => step.agent))) {
           const current = connections.resolve(agent, execution.cwd)
           if (current.problem) throw current.problem
-          if (current.revision !== relay.setup.routes[agent]?.revision) {
+          if (!sameRelayRoute(relay.setup.routes[agent], current)) {
             throw Error(`${stepLabels[agent].label} 的接力配置已更改，请恢复原配置后继续。`)
           }
         }

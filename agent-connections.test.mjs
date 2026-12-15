@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { DatabaseSync } from 'node:sqlite'
-import { routeIssue, connectionFailure, connectionFailureText, connectionTimeline } from './agent-connections.mjs'
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createAgentConnections, sameRelayRoute, routeIssue, connectionFailure, connectionFailureText, connectionTimeline } from './agent-connections.mjs'
 
 test('newer real results take precedence only on the same route and preserve the original probe', t=>{
   const db=new DatabaseSync(':memory:')
@@ -30,6 +33,54 @@ test('relay preview reports component changes and never infers equality from lab
   assert.equal(inspect({ ...saved, revision:'new' }), null)
   assert.ok(inspect(undefined))
   assert.doesNotMatch(JSON.stringify(inspect(saved)),/old|new|native/)
+})
+
+test('DSH checkpoint checks include both overrides and disclose only the names of changed inputs', t => {
+  const home = mkdtempSync(join(tmpdir(), 'dsh-review-'))
+  const db = new DatabaseSync(':memory:')
+  const prior = { DSH_HOME: process.env.DSH_HOME, WORKBENCH_DSH: process.env.WORKBENCH_DSH }
+  t.after(() => {
+    for (const [key, value] of Object.entries(prior)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    db.close()
+    rmSync(home, { recursive: true, force: true })
+  })
+  process.env.DSH_HOME = home
+  process.env.WORKBENCH_DSH = process.execPath
+  const routes = createAgentConnections(db, home)
+  const resolve = () => routes.resolve('dsh', home)
+  const paths = ['config.yaml', 'config.toml', '.credentials.yaml', 'profiles/acp/cordis.yml',
+    'profiles/desktop/cordis.yml', 'profiles/acp/cordis.patch.yml', 'profiles/desktop/cordis.patch.yml']
+  const names = ['YAML 主配置', 'TOML 主配置', '本机登录凭据', '后台配置', '桌面配置', '后台补充配置', '桌面补充配置']
+  for (const profile of ['acp', 'desktop']) mkdirSync(join(home, 'profiles', profile), { recursive: true })
+  const write = (i, value) => writeFileSync(join(home, paths[i]), value)
+  paths.forEach((_, i) => write(i, 'fixture-secret'))
+  const initial = resolve()
+  const snapshot = JSON.parse(JSON.stringify({ revision: initial.revision, route: routes.publicRoute(initial), parts: initial.parts }))
+  assert.doesNotMatch(JSON.stringify(snapshot.parts), /fixture-secret|dsh-review-/)
+  const inspect = () => routeIssue('dsh', 'DSH', snapshot, resolve())
+  for (const [i, name] of names.entries()) {
+    write(i, 'fixture-override')
+    const issue = inspect()
+    assert.ok(issue.message.includes(name))
+    assert.doesNotMatch(JSON.stringify(issue), /fixture-|dsh-review-|[0-9a-f]{32}/)
+    assert.throws(() => routes.ready('dsh', initial, home), { code: 'route_changed' })
+    if (i >= 5) assert.equal(initial.revision, resolve().revision)
+    write(i, 'fixture-secret')
+    assert.equal(inspect(), null)
+    routes.ready('dsh', initial, home)
+  }
+  write(2, 'different')
+  write(6, 'different')
+  assert.match(inspect().message, /本机登录凭据、桌面补充配置/)
+  assert.equal(sameRelayRoute(snapshot, { revision: initial.revision }), false)
+  assert.equal(sameRelayRoute({ revision: initial.revision }, initial), true)
+  const legacy = { revision: initial.revision, route: { id: initial.id } }
+  const issue = routeIssue('dsh', 'DSH', legacy, { ...resolve(), model: undefined })
+  assert.match(issue.message, /不足以确定.*无法据此确认账号和模型一致/)
+  assert.doesNotMatch(issue.message, /桌面补充配置|本机登录凭据/)
 })
 
 const date = new Date('2026-11-26T00:00:00Z')

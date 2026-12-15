@@ -29,6 +29,10 @@ await once(socket,'listening')
 const port=socket.address().port
 await new Promise(resolve=>socket.close(resolve))
 const url='http://127.0.0.1:'+port
+process.env.DSH_HOME=join(root,'dsh')
+const dshPatch=join(root,'dsh','profiles','desktop','cordis.patch.yml')
+mkdirSync(join(root,'dsh','profiles','desktop'),{recursive:true})
+writeFileSync(dshPatch,'model: test-original')
 process.env.WORKBENCH_DATA=data
 process.env.WORKBENCH_PORT=String(port)
 for (const agent of ['CODEX','DSH','CLAUDE','AGY']) process.env['WORKBENCH_'+agent]=process.execPath
@@ -221,7 +225,24 @@ test('unverified claims, blocked steps, deleted tasks and missing counts',async(
   assert.equal(relay.status,'paused')
   assert.equal(relay.resume.blocked.code,'missing_proof')
   mode='resume'
-  const p=await api('relay/resume-preview',{project,id:relay.id})
+  const preview=()=>api('relay/resume-preview',{project,id:relay.id})
+  const before=await preview()
+  assert.deepEqual(before.routeIssues,[])
+  const count=calls.length
+  writeFileSync(dshPatch,'model: test-replacement')
+  try {
+    const changed=await preview()
+    assert.deepEqual(changed.routeIssues.map(issue=>issue.agent),['dsh'])
+    assert.match(changed.routeIssues[0].message,/桌面补充配置/)
+    assert.doesNotMatch(JSON.stringify(changed.routeIssues),/test-replacement|cordis|test-original/)
+    await assert.rejects(api('relay/resume',{project,id:relay.id,token:before.token,confirmWrite:true}),/桌面补充配置/)
+    assert.equal((await state()).relays.at(-1).status,'paused')
+    assert.equal(calls.length,count)
+  } finally {
+    writeFileSync(dshPatch,'model: test-original')
+  }
+  const p=await preview()
+  assert.deepEqual(p.routeIssues,[])
   await api('relay/resume',{project,id:relay.id,token:p.token,confirmWrite:true})
   assert.equal((await wait()).relays.at(-1).status,'waiting')
   unchanged()
