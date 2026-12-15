@@ -358,6 +358,10 @@ export function createAgentConnections(db, dataDir, {grokConfig}={}) {
 
   function publicRoute({ id, label, source, model }) { return { id, label, source, model } }
 
+  function timeline(agent, revision) {
+    return connectionTimeline(db, agent, revision, checkRow.get(agent, revision))
+  }
+
   function describe(agent, cwd) {
     const current = resolve(agent, cwd)
     const tests = db.prepare('SELECT tests FROM run_connections WHERE revision = ? AND tests IS NOT NULL ORDER BY run DESC LIMIT 1')
@@ -368,7 +372,7 @@ export function createAgentConnections(db, dataDir, {grokConfig}={}) {
       modelPreference:current.preference, route: publicRoute(current), choices: agent === 'claude' ? candidates(agent).map(publicRoute) : [], tests,
       connection: current.problem ? { status: 'failed', ...connectionFailure(current.problem, current) }
         : agent === 'grokbot' ? { status: 'manual', message: '使用桌面应用内当前登录的账号。' }
-          : connectionTimeline(db,agent,current.revision,checkRow.get(agent, current.revision)) }
+          : timeline(agent, current.revision) }
   }
 
   function finishCheck(agent, route, error) {
@@ -379,5 +383,5 @@ export function createAgentConnections(db, dataDir, {grokConfig}={}) {
       .run(agent, route.revision, error ? 'failed' : 'verified', detail?.code ?? null, detail ? connectionFailureText(detail) : null)
   }
 
-  return { select, setModel, resolve, ready, describe, publicRoute, finishCheck }
+  return { select, setModel, resolve, ready, describe, publicRoute, finishCheck, timeline }
 }

@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { arkQuotaRows, bailianQuotaRows, readCloudQuotaCards } from './cloud-quota.mjs'
+import { arkQuotaRows, bailianEvidence, bailianQuotaRows, quotaRouteInfo, readCloudQuotaCards } from './cloud-quota.mjs'
 
 test('converts Bailian usage ratios to percentages and preserves known reset times', () => {
   assert.deepEqual(bailianQuotaRows({
@@ -18,6 +18,34 @@ test('converts Bailian usage ratios to percentages and preserves known reset tim
     { label: '月度额度', usedPercent: 100, resetAt: '2026-12-06T16:00:00.000Z', value: '' },
   ])
   assert.deepEqual(bailianQuotaRows({ hasQuotaData: false }), [])
+  assert.deepEqual(bailianQuotaRows({ hasQuotaData: false, per1MonthPercentage: 0, per1MonthResetTime: 1796572800000 }), [])
+})
+
+test('route observations expose only allowed metadata and cannot attest to a console account', () => {
+  const route = { id:'cc-switch:sample', env:{
+    ANTHROPIC_BASE_URL:'https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic',
+    ANTHROPIC_AUTH_TOKEN:'sk-sp-private-token',
+  } }
+  const history = {
+    verification:{ checked:'2026-11-29 13:03:10', status:'failed', code:'monthly_quota', message:'private-error' },
+    latest:{ id:75, created:'2026-12-15 11:07:41', status:'done', prompt:'private-prompt' },
+  }
+  const info = bailianEvidence(route, history)
+  assert.match(info.plan,/格式符合/)
+  assert.doesNotMatch(quotaRouteInfo({...route, model:route.env.ANTHROPIC_AUTH_TOKEN}),/sk-sp|private/)
+  assert.deepEqual(info.records,[
+    { title:'任务 #75', status:'运行成功', at:'2026-12-15T11:07:41.000Z' },
+    { title:'主动验证', status:'月度额度用尽', at:'2026-11-29T13:03:10.000Z' },
+  ])
+  assert.doesNotMatch(JSON.stringify(info),/private|sk-sp|同一账号/)
+  assert.equal(bailianEvidence({id:'native'},history),undefined)
+  assert.match(bailianEvidence({...route,env:{}},history).plan,/未核实/)
+  assert.match(bailianEvidence(route,{...history,paused:true}).warning,/暂停/)
+  assert.equal(bailianEvidence({...route,problem:{code:'model'}},history).warning,'模型不可用')
+  history.latest.status='failed'
+  assert.match(bailianEvidence(route,history).records[0].status,/无法据此判断连接/)
+  history.verification.checked='2026-12-16 14:12:10'
+  assert.equal(bailianEvidence(route,history).records[0].title,'主动验证')
 })
 test('keeps Ark Agent Plan and Coding Plan windows separate and hides account identifiers', () => {
   const rows = arkQuotaRows({ viewer: { account_id: 'private-account', user_name: 'private-name' }, items: [
@@ -62,7 +90,7 @@ test('retries a temporary Bailian timeout on the first quota read without retryi
     appendFileSync('attempts', '1')
     const mode = readFileSync('mode', 'utf8')
     if (mode === 'auth') {
-      console.error('Console token missing')
+      console.error('Console token expired')
       process.exitCode = 3
     } else if (first || mode === 'persistent') {
       console.error('Request timed out.')
@@ -88,7 +116,7 @@ test('retries a temporary Bailian timeout on the first quota read without retryi
       ])
     } else {
       assert.equal(bailian.rows.length, 0)
-      assert.match(bailian.message, mode === 'auth' ? /请登录/ : /暂时无法读取/)
+      assert.match(bailian.message, mode === 'auth' ? /已过期.*请登录/ : /暂时无法读取/)
     }
   }
 })

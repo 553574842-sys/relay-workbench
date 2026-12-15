@@ -4,7 +4,7 @@ import { writeFile } from 'node:fs/promises'
 import { delimiter, dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { readCloudQuotaCards } from './cloud-quota.mjs'
+import { bailianEvidence, readCloudQuotaCards } from './cloud-quota.mjs'
 
 const run = promisify(execFile)
 const sources = new Map([
@@ -78,13 +78,10 @@ export function normalizeQuotaReport(report, configured) {
   return cards
 }
 
-export function createQuotaMonitor(dataDir, resolveAgent) {
+export function createQuotaMonitor(dataDir, resolveAgent, routeHistory = () => ({})) {
   const bundled = fileURLToPath(new URL('../tools/ai-usagebar.exe', import.meta.url))
   const executable = process.env.WORKBENCH_USAGEBAR || (existsSync(bundled) ? bundled :
     process.platform === 'win32' ? 'ai-usagebar.exe' : 'ai-usagebar')
-  let inflight
-  let previous
-
   async function readUsagebar() {
     const home = process.env.APPDATA
     const config = home && [join(home, 'ai-usagebar', 'config', 'config.toml'), join(home, 'ai-usagebar', 'config.toml')].find(existsSync)
@@ -110,21 +107,40 @@ export function createQuotaMonitor(dataDir, resolveAgent) {
     }
   }
 
-  async function read() {
-    const route = resolveAgent('claude')
-    const [base, cloud] = await Promise.all([readUsagebar(), readCloudQuotaCards(dataDir, route)])
-    const providers = new Set(cloud.map(card => card.vendor))
-    return { ...base, cards: [...base.cards.filter(card => !providers.has(card.vendor)), ...cloud] }
+  return createQuotaReader(() => resolveAgent('claude'), routeHistory, readUsagebar,
+    route => readCloudQuotaCards(dataDir, route))
+}
+
+export function createQuotaReader(resolveClaude, routeHistory, readUsagebar, readCloud) {
+  let inflight
+  const routeKey = route => JSON.stringify([route.revision, route.id, route.label, route.model, route.problem?.code])
+
+  async function read(route, key) {
+    const [base, cloud] = await Promise.all([readUsagebar(), readCloud(route)])
+    const current = resolveClaude()
+    const cards = cloud.map(card => {
+      if (card.vendor !== 'modelstudio') return card
+      if (routeKey(current) !== key) {
+        return { id:card.id, vendor:card.vendor, name:card.name, rows:[],
+          message:'读取期间 Claude 连接配置已更改，请刷新额度。' }
+      }
+      if (!current.id?.startsWith('cc-switch:') || !current.revision) return card
+      return { ...card, routeEvidence:bailianEvidence(current, routeHistory(current.revision)) }
+    })
+    const providers = new Set(cards.map(card => card.vendor))
+    return { ...base, cards: [...base.cards.filter(card => !providers.has(card.vendor)), ...cards] }
   }
 
+  // Only coalesce simultaneous requests. A manual refresh after a console
+  // login or a credential change must never replay the previous account.
   return () => {
-    if (previous && Date.now() - previous.time < 5000) return previous.report
-    if (!inflight) inflight = read().then(report => {
-      if (!report.error && report.cards.some(card => card.vendor === 'modelstudio' && card.updatedAt)) {
-        previous = { time: Date.now(), report }
-      }
-      return report
-    }).finally(() => { inflight = undefined })
-    return inflight
+    const route = resolveClaude()
+    const key = routeKey(route)
+    if (inflight?.key === key) return inflight.promise
+    const promise = read(route, key).finally(() => {
+      if (inflight?.promise === promise) inflight = undefined
+    })
+    inflight = { key, promise }
+    return promise
   }
 }

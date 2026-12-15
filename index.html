@@ -1884,6 +1884,17 @@
       detail.append(element('summary', '额度详情'))
       if (card.identity) item.append(element('p', card.identity, 'muted'))
       if (card.routeInfo) item.append(element('p', card.routeInfo, 'muted'))
+      if (card.routeEvidence) {
+        const { plan, warning, records } = card.routeEvidence
+        if (warning) item.append(element('p', warning, 'muted'))
+        detail.append(element('p', plan, 'muted'))
+        for (const [index, record] of records.entries()) {
+          const line = record.title + ' · ' + record.status + ' · ' + quotaDate.format(new Date(record.at))
+          if (!index) item.append(element('p', '同配置最近记录 · ' + line, 'muted'))
+          else detail.append(element('p', '较早记录 · ' + line, 'muted'))
+        }
+        detail.append(element('p', '记录来自当前 Claude 路由和模型。刷新额度不会发起模型调用。', 'muted'))
+      }
       if (card.updatedAt) detail.append(element('p', '查询于 ' + quotaDate.format(new Date(card.updatedAt)), 'muted'))
       if (card.message) (card.rows.length ? detail : item).append(element('p', card.message, 'muted'))
       const facts = element('dl')
@@ -1923,6 +1934,7 @@
     if (refresh.disabled) return
     const status = get('quota-status')
     refresh.disabled = true
+    get('quota-list').replaceChildren()
     status.textContent = '正在读取额度…'
     try {
       const report = await api('quotas', {})

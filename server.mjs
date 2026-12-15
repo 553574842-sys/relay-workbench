@@ -161,7 +161,9 @@ const sessionLinks = createSessionLinks(db, sessionHistory)
 const conversationLearning = createConversationLearning(db,projectMemory)
 let collecting = false
 const scheduledReports = createScheduledReports(db, { generate: generateScheduledReport, onChange: updated })
-const quotas = createQuotaMonitor(dataDir, agent => connections.resolve(agent, dataDir))
+const quotas = createQuotaMonitor(dataDir, agent => connections.resolve(agent, dataDir), revision => ({
+  ...nativeConnections.timeline('claude', revision), paused:Boolean(health.block('claude', revision)),
+}))
 const externalTasks = externalTaskDiscovery(dataDir)
 const exactRecall = createExactRecall(db)
 const recoverableConnectionErrors = new Set(['provider_paused','monthly_quota', 'quota', 'rate', 'network', 'upstream'])

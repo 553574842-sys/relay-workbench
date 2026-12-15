@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { extname, join } from 'node:path'
 import { promisify } from 'node:util'
+import { redactConnectionText } from './agent-connections.mjs'
 
 const execute = promisify(execFile)
 const bailianId = 'modelstudio'
@@ -31,6 +32,7 @@ const rate = (label, usedPercent, resetAt, value = '') => ({ label, usedPercent,
 
 export function bailianQuotaRows(result) {
   if (!result || typeof result !== 'object' || Array.isArray(result)) throw Error('Invalid Bailian report')
+  if (result.hasQuotaData === false) return []
   return Object.entries(result).flatMap(([field, used]) => {
     const match = /^(per(\d+)(Hour|Day|Week|Month))Percentage$/.exec(field)
     // The official CLI preserves the raw usage ratio in its JSON output.
@@ -88,7 +90,8 @@ async function query(dataDir, vendor, args, makeRows, login) {
       const payload = JSON.parse(stdout.trim())
       const rows = makeRows(payload)
       const account = payload?.accountId ?? payload?.account_id ?? payload?.uid
-      const masked = /^[0-9]{7,32}$/.test(String(account)) ? ' · 尾号 ' + String(account).slice(-4) : ' · 未返回账号标识'
+      const identifiable = (typeof account === 'string' || Number.isSafeInteger(account)) && /^[0-9]{7,32}$/.test(String(account))
+      const masked = identifiable ? ' · 尾号 ' + String(account).slice(-4) : ' · 未返回账号标识'
       return { rows, identity: (isBailian ? '百炼 CLI 当前登录身份' : '火山方舟 CLI 当前登录身份') + masked, updatedAt: new Date().toISOString(), message: rows.length ? '' : '当前账号未返回可显示的套餐额度。' }
     } catch (error) {
       const detail = String(error.stderr || '') + '\n' + String(error.stdout || '')
@@ -101,7 +104,9 @@ async function query(dataDir, vendor, args, makeRows, login) {
         retry = false
         continue
       }
+      const expired = isBailian && error.code === 3 && /expired|过期/i.test(detail)
       const message = error.code === 'ENOENT' ? '缺少供应商官方 CLI。' :
+        expired ? '百炼控制台登录已过期。' + login :
         forbidden ? '当前登录身份没有查询套餐额度的权限。' :
         needsLogin ? login : '暂时无法读取套餐额度，请稍后刷新。'
       return { rows: [], message }
@@ -111,7 +116,43 @@ async function query(dataDir, vendor, args, makeRows, login) {
 
 export function quotaRouteInfo(route) {
   if (!route?.id?.startsWith('cc-switch:')) return '当前 Claude 路由未关联此套餐。'
-  return ['Claude Code 路由', route.label, route.model, '账号关联未核实，套餐余量不能证明路由可用。'].filter(Boolean).join(' · ')
+  const label = [route.label, route.model].filter(Boolean).join(' · ')
+  const publicLabel = redactConnectionText(label, [route.env?.ANTHROPIC_AUTH_TOKEN, ...(route.secrets || [])])
+  return ['Claude Code 路由', publicLabel, '账号关联未核实，套餐余量不能证明路由可用。'].filter(Boolean).join(' · ')
+}
+
+const routeFailures = new Map([
+  ['monthly_quota', '月度额度用尽'], ['quota', '额度不足'], ['rate', '短期限流'],
+  ['auth', '鉴权失败'], ['network', '网络异常'], ['permission', '无权访问'],
+  ['upstream', '供应商异常'], ['model', '模型不可用'], ['launcher', '启动失败'],
+  ['configuration', '配置不可用'], ['provider_paused', '路由已暂停'],
+])
+
+// The quota CLI authenticates independently. A matching product and a successful
+// run are useful evidence about the model route, never proof of a billing account.
+export function bailianEvidence(route, { latest, verification, paused } = {}) {
+  if (!route?.id?.startsWith('cc-switch:')) return undefined
+  const records = []
+  function add(time, title, status) {
+    if (typeof time !== 'string' || !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(time)) return
+    const at = reset(time.replace(' ', 'T') + 'Z')
+    if (at) records.push({ at, title, status })
+  }
+  if (latest && Number.isSafeInteger(latest.id) && ['done','failed'].includes(latest.status)) {
+    add(latest.created, '任务 #' + latest.id, latest.status === 'done' ? '运行成功' :
+      routeFailures.get(latest.code) || '任务失败，无法据此判断连接')
+  }
+  if (verification && ['verified','failed'].includes(verification.status)) {
+    add(verification.checked, '主动验证', verification.status === 'verified' ? '验证通过' :
+      routeFailures.get(verification.code) || '验证失败')
+  }
+  records.sort((a,b) => b.at.localeCompare(a.at))
+  const formatMatches = route.env?.ANTHROPIC_BASE_URL === 'https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic' &&
+    /^sk-sp-\S+$/.test(route.env?.ANTHROPIC_AUTH_TOKEN || '')
+  const plan = formatMatches ? '地址与密钥格式符合 Token Plan' : '未核实 Token Plan 密钥类型'
+  const warning = route.problem ? routeFailures.get(route.problem.code) || '当前连接配置异常' :
+    paused ? '当前路由已暂停，需在 Agent 设置中验证原连接。' : undefined
+  return { plan, warning, records }
 }
 
 export async function readCloudQuotaCards(dataDir, route) {

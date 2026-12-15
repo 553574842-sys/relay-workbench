@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { normalizeQuotaReport } from './quota-monitor.mjs'
+import { createQuotaReader, normalizeQuotaReport } from './quota-monitor.mjs'
 
 const report = entries => ({ schema_version: 1, entries })
 
@@ -47,4 +47,53 @@ test('keeps unavailable and stale data distinct across the Claude providers', ()
   assert.match(cards[1].message, /上次/)
   assert.equal(cards.find(card => card.id === 'antigravity').rows.length, 0)
   assert.throws(() => normalizeQuotaReport({ schema_version: 2, entries: [] }), /Unsupported/)
+})
+
+test('only concurrent reads of one route share a query and a changed connection discards pending data', async () => {
+  const delayed = Promise.withResolvers()
+  let route = { id:'cc-switch:sample', revision:'a', model:'same-model' }
+  const revisions = []
+  const ark = { vendor:'volcengine', rows:[{usedPercent:12}] }
+  const read = createQuotaReader(() => route, revision => {
+    revisions.push(revision)
+    return { latest:{ id:17, created:'2026-01-01 12:00:00', status:'done' } }
+  }, async () => ({ cards:[{ vendor:'modelstudio', name:'stale' }] }), async snapshot => {
+    if (snapshot.revision === 'a') await delayed.promise
+    return [{ vendor:'modelstudio', name:'百炼', identity:'console-' + snapshot.revision,
+      routeInfo:'route-' + snapshot.revision, rows:[{usedPercent:1}] }, ark]
+  })
+  const pending = read()
+  assert.equal(read(),pending)
+  route = { ...route, revision:'b' }
+  const current = await read()
+  assert.equal(current.cards[0].identity,'console-b')
+  assert.equal(current.cards[0].routeEvidence.records[0].title,'任务 #17')
+  delayed.resolve()
+  const obsolete = await pending
+  assert.deepEqual(obsolete.cards[0].rows,[])
+  assert.match(obsolete.cards[0].message,/配置已更改/)
+  assert.doesNotMatch(JSON.stringify(obsolete),/console-a|route-a|stale|任务 #17/)
+  assert.deepEqual(obsolete.cards[1],ark)
+  assert.deepEqual(revisions,['b'])
+})
+
+test('an immediate manual refresh drops stale quota after login expiry without suppressing the route fault', async () => {
+  let calls = 0
+  let route = { id:'cc-switch:sample', revision:'rev' }
+  const read = createQuotaReader(() => route, revision => {
+    assert.equal(revision,'rev')
+    return { verification:{ checked:'2026-11-29 13:03:10', status:'failed', code:'monthly_quota' } }
+  }, async () => ({ cards:[] }), async () => [{ vendor:'modelstudio',
+    ...(++calls === 1 ? { identity:'console-A', rows:[{usedPercent:1}] } : { rows:[], message:'已过期' }) }])
+  const initial = (await read()).cards[0]
+  assert.equal(initial.rows[0].usedPercent,1)
+  assert.equal(initial.routeEvidence.records[0].status,'月度额度用尽')
+  const refreshed = (await read()).cards[0]
+  assert.deepEqual(refreshed.rows,[])
+  assert.equal(refreshed.identity,undefined)
+  assert.match(refreshed.message,/已过期/)
+  assert.deepEqual(refreshed.routeEvidence,initial.routeEvidence)
+  route = { id:'native', revision:'other' }
+  assert.equal((await read()).cards[0].routeEvidence,undefined)
+  assert.equal(calls,3)
 })
