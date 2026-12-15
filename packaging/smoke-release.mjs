@@ -2,8 +2,7 @@ import assert from 'node:assert/strict'
 import {readFileSync,mkdtempSync,mkdirSync,rmSync} from 'node:fs'
 import {resolve,join} from 'node:path'
 import {tmpdir} from 'node:os'
-import {execFile} from 'node:child_process'
-import {promisify} from 'node:util'
+import {spawn} from 'node:child_process'
 import {createServer} from 'node:net'
 import {once} from 'node:events'
 import {setTimeout as delay} from 'node:timers/promises'
@@ -32,7 +31,9 @@ async function api(path,input){
   return body
 }
 async function boot(){
-  await promisify(execFile)(exe,['--no-open'],{windowsHide:true,timeout:65000,env:{...process.env,WORKBENCH_DATA:data,WORKBENCH_PORT:port}})
+  // The server outlives its launcher. Captured pipes would remain open until server shutdown.
+  const launcher=spawn(exe,['--no-open'],{windowsHide:true,stdio:'ignore',timeout:65000,env:{...process.env,WORKBENCH_DATA:data,WORKBENCH_PORT:port}})
+  assert.equal((await once(launcher,'exit'))[0],0)
   const response=await fetch(origin+'/api/instance')
   assert.equal(response.headers.get('x-relay-data'),identity)
   const service=await response.json()
