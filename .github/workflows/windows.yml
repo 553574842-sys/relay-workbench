@@ -35,7 +35,7 @@ jobs:
           Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $env:RUNNER_TEMP 'webview')
       - name: Run all tests
         run: node --test
-      - name: Build the tested commit and smoke-test a disposable database
+      - name: Build the tested commit
         run: |
           $out=Join-Path $env:RUNNER_TEMP 'portable'
           $params=@{}
@@ -43,7 +43,20 @@ jobs:
           $head=git rev-parse HEAD
           ./packaging/build-windows.ps1 -OutputPath "$out/RelayWorkbench.exe" -NodeRoot (Split-Path -Parent (Get-Command node.exe).Source) -DesktopDependencies ./packaging -WebView2Sdk "$env:RUNNER_TEMP/webview" -SourceCommit $head @params
           Copy-Item -LiteralPath 'LICENSE','THIRD_PARTY_NOTICES.md' -Destination $out
-          node packaging/smoke-release.mjs $out $head
+      - name: Check out a fixed previous desktop build for upgrade testing
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: c5cda58f8c5ec1b422db538951364aefe00ef7e5
+          path: previous-desktop
+      - name: Test fixture discovery, isolated relay, real Node tests, upgrade and backup restore
+        run: |
+          $head=git rev-parse HEAD
+          $previous=git -C previous-desktop rev-parse HEAD
+          $old=Join-Path $env:RUNNER_TEMP 'previous'
+          $out=Join-Path $env:RUNNER_TEMP 'portable'
+          ./previous-desktop/packaging/build-windows.ps1 -OutputPath "$old/RelayWorkbench.exe" -NodeRoot (Split-Path -Parent (Get-Command node.exe).Source) -DesktopDependencies ./packaging -WebView2Sdk "$env:RUNNER_TEMP/webview" -SourceCommit $previous -ReleaseVersion v1.1.0
+          node packaging/smoke-release.mjs $out $head $old $previous
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-x64

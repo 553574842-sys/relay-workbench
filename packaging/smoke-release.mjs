@@ -1,20 +1,29 @@
 import assert from 'node:assert/strict'
-import {readFileSync,mkdtempSync,mkdirSync,rmSync,realpathSync} from 'node:fs'
+import {readFileSync,mkdtempSync,mkdirSync,realpathSync,writeFileSync,copyFileSync,existsSync} from 'node:fs'
+import {rm} from 'node:fs/promises'
 import {resolve,join} from 'node:path'
 import {tmpdir} from 'node:os'
-import {spawn} from 'node:child_process'
+import {spawn,execFileSync} from 'node:child_process'
+import {DatabaseSync} from 'node:sqlite'
+import {fileURLToPath} from 'node:url'
 import {createServer} from 'node:net'
 import {once} from 'node:events'
 import {setTimeout as delay} from 'node:timers/promises'
 import {hash,fileHash} from '../release-channel.mjs'
 
-const [folder,commit]=process.argv.slice(2)
-const exe=resolve(folder,'RelayWorkbench.exe')
-const manifest=JSON.parse(readFileSync(resolve(folder,'release.json'),'utf8'))
-assert.equal(manifest.portable,true)
-assert.equal(manifest.commit,commit)
-assert.equal(fileHash(exe),manifest.sha256)
-assert.match(manifest.bundle,/^[a-f0-9]{64}$/)
+const [folder,commit,previousFolder,previousCommit]=process.argv.slice(2)
+function build(directory,revision){
+  const exe=resolve(directory,'RelayWorkbench.exe')
+  const manifest=JSON.parse(readFileSync(resolve(directory,'release.json'),'utf8'))
+  assert.equal(manifest.portable,true)
+  assert.equal(manifest.commit,revision)
+  assert.match(revision,/^[a-f0-9]{40}$/)
+  assert.equal(fileHash(exe),manifest.sha256)
+  assert.match(manifest.bundle,/^[a-f0-9]{64}$/)
+  return {manifest,exe,commit:revision}
+}
+const current=build(folder,commit)
+const initial=previousFolder?build(previousFolder,previousCommit):current
 const listener=createServer().listen(0,'127.0.0.1')
 await once(listener,'listening')
 const port=String(listener.address().port)
@@ -31,9 +40,18 @@ async function api(path,input){
   assert.ok(response.ok,body.error)
   return body
 }
-async function boot(){
+// Fixture executables never contact providers or reuse desktop account settings.
+const fixture=fileURLToPath(new URL('./fixture-agent.mjs',import.meta.url))
+const env={...process.env,WORKBENCH_DATA:data,WORKBENCH_PORT:port,WORKBENCH_CC_SWITCH_DB:join(data,'empty.db'),
+  WORKBENCH_CODEX:fixture,WORKBENCH_CLAUDE:fixture,WORKBENCH_AGY:fixture,WORKBENCH_DSH:fixture,
+  WORKBENCH_GROKBOT:join(data,'absent.exe'),CODEX_HOME:join(data,'codex'),CLAUDE_CONFIG_DIR:join(data,'claude'),
+  DSH_HOME:join(data,'dsh'),HOME:data}
+let running
+async function boot(target){
+  running=target
+  const {exe,commit,manifest}=target
   // The server outlives its launcher. Captured pipes would remain open until server shutdown.
-  const launcher=spawn(exe,['--no-open'],{windowsHide:true,stdio:'ignore',timeout:65000,env:{...process.env,WORKBENCH_DATA:data,WORKBENCH_PORT:port}})
+  const launcher=spawn(exe,['--no-open'],{windowsHide:true,stdio:'ignore',cwd:data,timeout:65000,env})
   assert.equal((await once(launcher,'exit'))[0],0)
   const response=await fetch(origin+'/api/instance')
   assert.equal(response.headers.get('x-relay-data'),identity)
@@ -46,6 +64,7 @@ async function boot(){
   assert.equal(manager.version,manifest.version)
 }
 async function stop(){
+  const {manifest}=running
   const response=await fetch(origin+'/api/instance').catch(()=>null)
   if(!response)return
   assert.equal(response.headers.get('x-relay-data'),identity)
@@ -57,15 +76,76 @@ async function stop(){
   }
   throw Error('Service did not stop')
 }
+function sampleProject(){
+  const git=(...args)=>execFileSync('git',args,{env,cwd,windowsHide:true,stdio:'pipe'})
+  git('init','-q')
+  writeFileSync(join(cwd,'fixture.mjs'),'export default 0\n')
+  writeFileSync(join(cwd,'fixture.test.mjs'),"import test from 'node:test';import assert from 'node:assert/strict';import value from './fixture.mjs';test('fixture smoke',()=>assert.equal(value,1))\n")
+  git('add','.')
+  git('-c','user.name=Relay Test','-c','user.email=fixture@example.test','commit','-qm','Smoke')
+}
+async function smokeRelay(project){
+  const agentRows=await api('agents/scan',{})
+  for(const name of ['codex','claude','dsh','antigravity']){
+    const row=agentRows.find(r=>r.agent===name)
+    assert.equal(row.status,'configured')
+    assert.equal(row.version,'0.0.1-fixture')
+    assert.equal(realpathSync.native(row.file),realpathSync.native(fixture))
+  }
+  const nodes=['codex','claude','localtest'].map((agent,i)=>({
+    id:'n'+i,agent,x:250*(i+1),y:100,mode:i?'review':'write',task:'Offline fixture '+agent,
+    ...(i===2?{suite:'node'}:{}),pass:i===2?'end':'n'+(i+1),fail:null,
+  }))
+  const templates=await api('workflows',{project,action:'save',name:'Portable relay',mode:'write',human:true,isolated:true,
+    canvas:{entry:'n0',nodes,start:{x:20,y:100},end:{x:1050,y:100}}})
+  const {batch}=await api('workflows',{project,action:'run',id:templates[0].id})
+  for(let i=0;i<160;i++){
+    await delay(300)
+    const state=await api('state?project='+project)
+    const row=state.relays.find(r=>r.id===batch)
+    if(row.status==='running')continue
+    assert.equal(row.status,'waiting',JSON.stringify(state.runs.map(r=>[r.agent,r.status,r.error?.slice(0,125)])))
+    return batch
+  }
+  throw Error('Relay timeout')
+}
+async function verifyPending(project,id){
+  const state=await api('state?project='+project)
+  assert.ok(state.todos.some(t=>t.title==='Verify restart'&&t.state==='open'))
+  assert.equal(state.relays.find(r=>r.id===id)?.status,'waiting')
+  const review=await api('relay/review',{project,id})
+  assert.ok(review.runs.some(r=>r.tests==='passed' && r.agent==='localtest'))
+  assert.equal(readFileSync(join(cwd,'fixture.mjs'),'utf8').trim(),'export default 0')
+  assert.equal(review.files.length,1)
+  assert.equal(review.files[0].path,'fixture.mjs')
+  assert.match(review.token,/^[a-f0-9]{64}$/)
+  return review.token
+}
+
 try {
-  await boot()
+  sampleProject()
+  await boot(initial)
   const {id:project}=await api('projects',{cwd})
   await api('todo',{project,action:'add',title:'Verify restart'})
+  const id=await smokeRelay(project)
+  const token=await verifyPending(project,id)
   await stop()
-  await boot()
-  assert.ok((await api('state?project='+project)).todos.some(t=>t.title==='Verify restart'&&t.state==='open'))
-  console.log('Portable desktop OK',commit,manifest.bundle)
+  const file=join(data,'workbench.sqlite'), backup=join(data,'snapshot.sqlite')
+  const db=new DatabaseSync(file)
+  try { db.prepare('VACUUM INTO ?').run(backup) } finally { db.close() }
+  await boot(current)
+  assert.equal(await verifyPending(project,id),token)
+  await api('todo',{project,action:'add',title:'Only after backup'})
+  await stop()
+  for(const suffix of ['-wal','-shm'])assert.equal(existsSync(file+suffix),false,'Database still open')
+  copyFileSync(backup,file)
+  await boot(current)
+  assert.equal(await verifyPending(project,id),token)
+  assert.ok(!(await api('state?project='+project)).todos.some(t=>t.title==='Only after backup'))
+  console.log('Portable desktop OK',initial.commit,'to',commit,'fixture scan, simulated CLIs, real node tests, pending review, restored backup')
 }finally{
-  await stop()
-  rmSync(data,{recursive:true,maxRetries:5,retryDelay:500})
+  if(running)await stop()
+  assert.equal(realpathSync.native(data),data)
+  await rm(data,{recursive:true,maxRetries:5,retryDelay:500})
+  assert.equal(existsSync(data),false,'Temporary smoke directory was not removed')
 }
