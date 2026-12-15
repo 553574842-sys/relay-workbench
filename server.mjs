@@ -8,6 +8,7 @@ import {findPreviewSource} from './preview-source.mjs'
 import {createFlowAPI} from './flow-api.mjs'
 import {createFlowRunner} from './flow-runner.mjs'
 import {usesLogic} from './flow-logic.mjs'
+import {createCompanion} from './companion.mjs'
 import { describeTest, localStep, runLocalTest } from './suite-node.mjs'
 import { agentProtocol, capabilities, protocolSummary, requestApproval, decideApproval, faultCode } from './agent-protocol.mjs'
 import { delegationDesk, delegationRequest, planningPrompt, parsePlan } from './delegation.mjs'
@@ -1917,7 +1918,54 @@ const updater=createUpdater({db,dataDir,installed:installedPackage(bundle,source
 const pendingWrites=new Set()
 const dataIdentity = createHash('sha256').update(dataDir.replace(/[\\/]+$/, '').toUpperCase()).digest('hex')
 const inFlight = db.prepare("SELECT 1 FROM relay_batches WHERE status='running' UNION ALL SELECT 1 FROM report_runs WHERE status='running' LIMIT 1")
-const busy = () => active.size || flows.running.size || planning.size || collecting || checkingAgents.size || agentScan || clients.size || inFlight.get()
+const companion = createCompanion({list:taskCenter.list})
+const eligibleMobile = t => t.isolated && t.human && !usesLogic(t.canvas) && t.steps.length >= 2 &&
+  t.steps.every(step=>['codex','claude','dsh','antigravity'].includes(step.agent))
+
+function mobileDraft(project,id) {
+  const template=workflows.workflow(project.id,id)
+  if (!eligibleMobile(template)) throw Error('只能授权保留人工确认的独立工作区接力。')
+  const scope=delegationScope(project,{planner:template.steps[0].agent,team:template.steps.map(step=>step.agent),write:true})
+  const version=createHash('sha256').update(JSON.stringify([project.id,id,template,scope.version,workbenchSettings.read().reworkLimit])).digest('hex')
+  return {template,version,versions:scope.versions}
+}
+
+async function devices(data) {
+  if(data.action==='close') {companion.close();return companion.info()}
+  const status=companion.info()
+  if(data.action==='info'){
+    if(status.enabled||!data.project)return status
+    const project=projectFor(data.project)
+    const options=workflows.list(project.id).filter(eligibleMobile).map(t=>({id:t.id,name:t.name}))
+    return {...status,options}
+  }
+  const project=projectFor(data.project)
+  if(data.action==='preview') {
+    const {template,version}=mobileDraft(project,data.template)
+    return {version,name:template.name,steps:template.steps.map(({agent,task,mode})=>({agent,task,mode}))}
+  }
+  if(data.action!=='open'||data.confirm!==true)throw Error('请在电脑上确认本次设备授权。')
+  let action
+  if(data.template!=null){
+    const id=data.template
+    if(!Number.isSafeInteger(id)||id<=0||!data.version||mobileDraft(project,id).version!==data.version)
+      throw Error('分工、代码或配置已有变化，请重新预览。')
+    action={label:'启动分工 #'+id+' 一次',execute:async valid=>{
+      const before=mobileDraft(projectFor(project.id),id)
+      if(!valid()||before.version!==data.version)throw Error()
+      checkIdle(project)
+      await prepareRecall(project,before.template.steps)
+      if(!valid()||upgrading)throw Error()
+      const {template,version,versions}=mobileDraft(projectFor(project.id),id)
+      if(!valid()||version!==data.version)throw Error()
+      const {batch}=launch(project,template.steps,null,null,{...template,versions})
+      return '已启动接力 #'+batch+'。应用改动仍需在电脑上确认。'
+    }}
+  }
+  return companion.open({address:data.address,project:project.id,action})
+}
+
+const busy = () => companion.active() || active.size || flows.running.size || planning.size || collecting || checkingAgents.size || agentScan || clients.size || inFlight.get()
 let upgrading = false
 export const server = createServer(async (req, res) => {
   if (req.headers.host !== `127.0.0.1:${appPort}` && req.headers.host !== `localhost:${appPort}`) return reply(res, { error: '本地访问限定' }, 403)
@@ -2046,6 +2094,7 @@ export const server = createServer(async (req, res) => {
       await storage.remove(data.id, data.bytes)
       return reply(res, {})
     }
+    if(url.pathname==='/api/companion')return reply(res,await devices(data))
     if(url.pathname==='/api/release')return reply(res,await updater.manage(data))
     if (url.pathname === '/api/upgrade') {
       if (busy() || updater.working() || pendingWrites.size>1 || data.bundle !== bundle || data.identity !== dataIdentity || !/^[0-9a-f]{64}$/.test(bundle))
@@ -2367,7 +2416,7 @@ server.listen(appPort, '127.0.0.1', () => {
     }
     scheduledReports.tick()
   }, 5000).unref()
-  server.once('close', () => { clearInterval(timer); resources.close(); memoryJobs.close(); semantic?.close(); db.close() })
+  server.once('close', () => { clearInterval(timer); companion.close(); resources.close(); memoryJobs.close(); semantic?.close(); db.close() })
   console.log(`Agent Workbench · ${address}`)
 })
 server.on('error', error => {

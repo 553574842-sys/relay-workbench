@@ -129,6 +129,44 @@ after(async()=>{
   await rm(root,{recursive:true,force:true,maxRetries:5})
 })
 
+test('one mobile grant pins a reviewed isolated template and leaves application to the desktop',async t=>{
+  mode='mobile'
+  const manage=(action,data={})=>api('companion',{action,project,...data})
+  t.after(()=>manage('close'))
+  const {options}=await manage('info')
+  assert.ok(options.some(row=>row.id===parallel))
+  const {version}=await manage('preview',{template:parallel})
+  const req={address:'127.0.0.1',template:parallel,version}
+  await assert.rejects(manage('open',req),/确认/)
+  await assert.rejects(manage('open',{...req,confirm:true,version:'invalid'}),/变化/)
+  const {origin,code}=await manage('open',{...req,confirm:true})
+  const post=(path,headers)=>fetch(origin+path,{method:'POST',headers:{origin,...headers}})
+  const {token}=await (await post('/pair',{'x-relay-pair':code})).json()
+  const headers={authorization:'Bearer '+token}
+  const {outcome}=await (await post('/execute',headers)).json()
+  assert.match(outcome,/已启动接力/)
+  assert.equal((await post('/execute',headers)).status,403)
+  const relay=(await wait()).relays.at(-1)
+  assert.equal(relay.status,'waiting')
+  const mobile=await (await post('/status',headers)).json()
+  assert.ok(mobile.tasks.some(t=>t.id===relay.id&&t.status==='waiting'))
+  unchanged()
+  await decision(relay.id,false)
+  await manage('close')
+  const next=await manage('open',{...req,confirm:true})
+  const send=(path,headers)=>fetch(next.origin+path,{method:'POST',headers:{origin:next.origin,...headers}})
+  const paired=await (await send('/pair',{'x-relay-pair':next.code})).json()
+  const before=calls.length
+  const file=join(repo,'demo.txt')
+  const original=readFileSync(file)
+  try {
+    writeFileSync(file,'project changed after pairing')
+    const response=await send('/execute',{authorization:'Bearer '+paired.token})
+    assert.match((await response.json()).outcome,/未执行成功/)
+    assert.equal(calls.length,before)
+  } finally { writeFileSync(file,original) }
+})
+
 test('Codex only accepts a full runtime suite, never partial output or another project',()=>{
   const item={command:'node --test',exitCode:0,aggregatedOutput:'# tests 2\n# suites 0\n# pass 2\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0'}
   assert.ok(codexSuiteProof(repo,item).testsVerified)

@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>手机跟进 · Relay Workbench</title>
+<style>
+*{box-sizing:border-box}
+body{font:16px/1.55 Inter,"Noto Sans SC",system-ui,sans-serif;color:#191919;background:#fff;margin:auto;padding:22px;max-width:540px}
+header,article{display:flex;align-items:center;justify-content:space-between;gap:12px;border-bottom:1px solid #dedede;padding:15px 0}
+header{font-weight:650}
+main{margin-top:48px}
+h1{font-size:26px;letter-spacing:-.4px;margin:0 0 8px}
+p,small{color:#5f5f5f;display:block}small{font-size:14px}
+button,input{font:inherit;border-radius:10px;padding:11px 14px;background:white;color:inherit;border:1px solid #dedede}
+input{width:100%;letter-spacing:2px;margin:8px 0 14px;text-transform:uppercase}
+input:focus,button:focus-visible{outline:2px solid #1452bb}
+main button{display:block;width:100%;margin:16px 0;font-weight:600}
+button.primary{color:#fff;background:#191919;border-color:#191919}
+button:disabled{opacity:.55}header button{font-size:14px;padding:8px 12px}
+[hidden]{display:none!important}article div{min-width:0}article span{font-size:14px;white-space:nowrap;background:#f6f6f6;padding:5px 8px;border-radius:8px}
+#result{font-weight:500}
+</style>
+<header>Relay Workbench <button hidden id="leave">断开</button></header>
+<main>
+<section id="setup">
+<h1>连接电脑</h1>
+<p>请在电脑上打开「设置 → 通用 → 手机跟进」，输入本次配对码。</p>
+<form><label>配对码<input id="code" autocomplete="off" spellcheck="false" maxlength="16" placeholder="XXXX XXXX XXXX" required></label>
+<button class="primary">配对</button></form>
+</section>
+<section id="activity" hidden>
+<h1 id="project"></h1><small id="detail"></small>
+<p id="permission"></p><button hidden id="execute"></button>
+<p id="result" role="status"></p>
+<div id="rows"></div><p>每 5 秒刷新。文件、日志、审批和应用改动请回电脑查看。</p>
+</section>
+<p id="message" role="status"></p>
+</main>
+<script>
+const el=id=>document.getElementById(id)
+const names={running:'运行中',waiting:'等你确认',paused:'已暂停',failed:'失败'}
+const types={run:'任务',relay:'接力',report:'报告'}
+const agents={codex:'Codex',claude:'Claude Code',dsh:'DSH',antigravity:'Antigravity',localtest:'本机测试',flow:'工作流',grokbot:'Grok Bot'}
+let token,timer,until,expiry,busy=false
+async function post(url,headers={Authorization:'Bearer '+token}){
+  const r=await fetch(url,{method:'POST',headers,credentials:'omit',redirect:'error',signal:AbortSignal.timeout(15000)})
+  if(!r.ok)throw Error()
+  return r.json()
+}
+function end(){
+  token=null
+  clearInterval(timer)
+  clearTimeout(expiry)
+  el('activity').hidden=el('leave').hidden=el('setup').hidden=true
+  el('rows').replaceChildren()
+  el('message').textContent='本次连接已结束或不可用，请回电脑重新授权。'
+}
+function render(data){
+  el('project').textContent='项目 #'+data.project
+  el('detail').textContent='自动断开时间 '+new Date(data.expires).toLocaleTimeString()
+  el('permission').textContent=data.permission?'电脑已授权一次操作':'仅查看任务状态'
+  el('execute').hidden=!data.permission||data.spent
+  el('execute').textContent=data.permission||''
+  el('result').textContent=data.outcome||''
+  el('rows').replaceChildren(...data.tasks.map(t=>{
+    const row=document.createElement('article'),left=document.createElement('div')
+    left.textContent=types[t.kind]+' #'+t.id
+    const sub=document.createElement('small'),label=document.createElement('span')
+    sub.textContent=[t.stage?'第 '+t.stage+' 步':'',...t.agents.map(a=>agents[a])].filter(Boolean).join(' · ')
+    label.textContent=names[t.status]||'请回电脑查看'
+    left.append(sub)
+    row.append(left,label)
+    return row
+  }))
+  if(!data.tasks.length)el('rows').textContent='暂无需要跟进的任务'
+}
+async function refresh(url='/status'){
+  if(!token||busy)return
+  busy=true
+  el('execute').disabled=true
+  try{
+    const data=await post(url)
+    if(!token)return
+    render(data)
+    if(!until){until=data.expires;expiry=setTimeout(end,Math.max(0,until-Date.now()))}
+  }catch{end()}
+  finally{busy=false;el('execute').disabled=false}
+}
+document.querySelector('form').onsubmit=async event=>{
+  event.preventDefault()
+  const input=el('code'),value=input.value.replace(/\s/g,'').toUpperCase()
+  if(!/^[A-F0-9]{12}$/.test(value)){el('message').textContent='请输入 12 位配对码。';return}
+  input.disabled=true
+  try{
+    token=(await post('/pair',{'X-Relay-Pair':value})).token
+    input.value=''
+    el('setup').hidden=true
+    el('activity').hidden=el('leave').hidden=false
+    el('message').textContent=''
+    timer=setInterval(()=>refresh(),5000)
+    await refresh()
+  }catch{el('message').textContent='配对码错误、已使用或过期，请在电脑上核对。'}
+  finally{input.disabled=false}
+}
+el('execute').onclick=()=>{if(confirm('确认'+el('execute').textContent+'？这次授权只能使用一次。'))refresh('/execute')}
+el('leave').onclick=async()=>{try{await post('/leave')}catch{}finally{end()}}
+</script>
+</html>

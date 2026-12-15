@@ -713,6 +713,12 @@
       <small id="personal-result" aria-live="polite"></small>
     </details>
     <p id="build-version" class="muted"></p>
+    <details id="device-panel">
+      <summary>手机跟进</summary>
+      <p class="muted">默认关闭。一次连接一台设备，15 分钟后自动断开。只共享所选项目的任务编号、步骤、Agent 和状态。</p>
+      <div id="device-settings"></div>
+      <p id="device-message" role="status" aria-live="polite"></p>
+    </details>
     <details id="release-panel">
       <summary>程序更新与回退</summary>
       <p id="release-info" class="muted"></p>
@@ -2040,6 +2046,98 @@
       }
     } catch (error) { status.textContent = error.message }
   }
+  const devicePanel=get('device-panel')
+  const deviceSettings=get('device-settings')
+  const deviceMessage=get('device-message')
+  let deviceTimer, deviceTicket=0
+  async function deviceView(result) {
+    clearTimeout(deviceTimer)
+    const ticket=++deviceTicket
+    if(!devicePanel.open||!get('agent-dialog').open)return
+    const scope=project?.id
+    const call=(action,params={})=>api('companion',{action,project:scope,...params})
+    const report=error=>{if(ticket===deviceTicket)deviceMessage.textContent=error.message}
+    try {
+      const state=result||await call('info')
+      if(ticket!==deviceTicket)return
+      deviceSettings.replaceChildren()
+      deviceMessage.textContent=''
+      if(state.enabled){
+        const label='项目 #'+state.project+' · '+(state.permission||'只读')+' · '+new Date(state.expires).toLocaleTimeString()+' 断开'
+        const note=element('p',label,'muted')
+        const close=button('撤销并断开',async()=>{
+          close.disabled=true
+          try{await call('close');await deviceView()}catch(error){close.disabled=false;report(error)}
+        },'secondary')
+        const status=element('strong')
+        const update=value=>{
+          status.textContent=value.paired?'已配对'+(value.outcome?' · '+value.outcome:''):'配对码 '+(value.code||'').match(/.{1,4}/g)?.join(' ')
+        }
+        update(state)
+        deviceSettings.append(note,element('p',state.origin,'output'),status,element('div'))
+        if(state.origin.startsWith('http://127.0.0.1:'))deviceSettings.append(element('small','仅本机。手机使用已有的加密隧道转发上方端口，保持两端端口相同。请勿转发主工作台端口。'))
+        deviceSettings.append(element('p'),close)
+        const poll=async()=>{
+          if(ticket!==deviceTicket||!get('agent-dialog').open||!devicePanel.open)return
+          try{
+            const next=await call('info')
+            if(ticket!==deviceTicket)return
+            if(!next.enabled||state.origin!==next.origin)return deviceView()
+            update(next)
+          }catch(error){report(error)}
+          deviceTimer=setTimeout(poll,2000)
+        }
+        deviceTimer=setTimeout(poll,2000)
+        return
+      }
+      if(!scope){deviceMessage.textContent='请先打开一个项目。';return}
+      const address=element('select'), permission=element('select')
+      address.setAttribute('aria-label','设备连接方式')
+      permission.setAttribute('aria-label','设备操作权限')
+      for(const ip of state.addresses) address.add(new Option(ip==='127.0.0.1'?'仅本机或加密隧道':'局域网 HTTPS · '+ip,ip))
+      permission.add(new Option('只看进度',''))
+      for(const row of state.options||[])permission.add(new Option('启动一次 · #'+row.id+' '+row.name,String(row.id)))
+      const preview=element('div')
+      let version
+      const open=button('生成配对码',async()=>{
+        if(scope!==project?.id)return deviceView()
+        const template=Number(permission.value)||null
+        if(template&&!version)return
+        const request={address:address.value,template,version,confirm:true}
+        if(!confirm('授权一台设备查看项目 #'+scope+' 的任务状态，15 分钟有效。'+(template?'允许按预览启动一次分工 #'+template+'，可能消耗模型额度。':'不允许发起任务。')+(address.value==='127.0.0.1'?'':'将在所选局域网地址上开启 HTTPS。')))return
+        open.disabled=permission.disabled=address.disabled=true
+        try{await deviceView(await call('open',request))}
+        catch(error){report(error);open.disabled=permission.disabled=address.disabled=false}
+      },'secondary')
+      permission.onchange=async()=>{
+        preview.replaceChildren()
+        version=null
+        deviceMessage.textContent=''
+        const id=Number(permission.value)
+        open.disabled=!!id
+        if(!id)return
+        try{
+          const data=await call('preview',{template:id})
+          if(Number(permission.value)!==id||ticket!==deviceTicket)return
+          preview.append(element('p','只允许启动以下分工一次，可能消耗模型额度。独立工作区的改动仍需在电脑上确认。'))
+          for(const step of data.steps)preview.append(element('p',step.agent+' · '+(step.mode==='write'?'允许修改':'只读')+' · '+step.task,'output'))
+          version=data.version
+          open.disabled=false
+        }catch(error){report(error)}
+      }
+      const controls=element('div',null,'actions')
+      controls.append(address,permission)
+      deviceSettings.append(element('strong','项目 #'+scope+' · '+projectName(project.cwd)),controls,preview,open,element('p','只列出使用独立工作区、保留人工确认的 Agent 接力。局域网直连需配置手机信任的 HTTPS 证书。','muted'))
+    } catch(error) { report(error) }
+  }
+  devicePanel.addEventListener('toggle',()=>deviceView())
+  get('agent-dialog').addEventListener('close',()=>{
+    deviceTicket++
+    clearTimeout(deviceTimer)
+    devicePanel.open=false
+    deviceSettings.replaceChildren()
+  })
+
   const releasePanel=get('release-panel')
   let releaseRequest=0
   async function renderRelease(request){
