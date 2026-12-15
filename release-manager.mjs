@@ -41,8 +41,9 @@ export function createUpdater({db,dataDir,installed,channel=releaseChannel(),now
   const save=db.prepare('INSERT OR REPLACE INTO relay_updates VALUES(?,?)')
   const state=JSON.parse(db.prepare('SELECT state FROM relay_updates WHERE install=?').get(key)?.state||'{}')
   let checking=false,queued,found,deadline,pendingSave=false
-  function persist(){
-    save.run(key,JSON.stringify(state))
+  function persist(next=state){
+    save.run(key,JSON.stringify(next))
+    Object.assign(state,next)
     pendingSave=false
   }
   function saveWhenReady(){
@@ -86,11 +87,11 @@ export function createUpdater({db,dataDir,installed,channel=releaseChannel(),now
       const {version:tag,bundle:next,sha256,commit:source}=release
       found={version:tag,bundle:next,sha256,commit:source}
       state.message='新版已下载，程序和发布清单校验通过。'
-      if(automatic&&state.automatic)queue('install',found)
     }catch(e){
       state.checked=now()
       state.message='检查未完成。'+String(e.message).slice(0,200)
     }finally{checking=false;saveWhenReady()}
+    if(found&&automatic&&state.automatic)queue('install',found)
   }
   async function manage(input) {
     const {action,confirm,sha256}=input
@@ -99,20 +100,20 @@ export function createUpdater({db,dataDir,installed,channel=releaseChannel(),now
       queued=undefined
       state.automatic=false
       state.message='已取消待执行的版本切换，自动更新已关闭。'
+      saveWhenReady()
     } else if(queued)throw Error('已有待执行操作，请先取消。')
     else if(action==='auto'&&typeof input.enabled==='boolean'&&confirm===true){
-      state.automatic=input.enabled
-      state.message=state.automatic?'已启用自动更新。':'已关闭自动更新。'
-      if(state.automatic)await check(true)
+      // Do not start a download or schedule a switch before the opt-in is durable.
+      persist({...state,automatic:input.enabled,message:input.enabled?'已启用自动更新。':'已关闭自动更新。'})
+      if(input.enabled)await check(true)
     } else if(action==='check')await check(false)
     else if(['install','rollback'].includes(action)&&confirm===true){
       const info=action==='install'?found:state.previous
       if(!info||info.sha256!==sha256)throw Error('待安装版本已变化，请重新核对。')
       verify(archive(sha256),sha256)
-      if(action==='rollback')state.automatic=false
+      persist(action==='rollback'?{...state,automatic:false}:state)
       queue(action,info)
     } else throw Error('请核对版本并确认操作。')
-    persist()
     return view()
   }
   function preserveData(){
@@ -156,6 +157,9 @@ export function createUpdater({db,dataDir,installed,channel=releaseChannel(),now
     if(!identity)throw Error('未能确认项目备份，已保留当前版本。')
     return queued.backup={file,identity,revision:id}
   }
+  function checkDeadline() {
+    if(now()>=deadline)throw Error(queued.waitingForDatabase?'项目数据库仍在使用，等待超时，请稍后重试。':'等待版本切换超时，请稍后重试。')
+  }
   function replace(next) {
     ensure(root);ensure(shelf)
     const source=archive(next.sha256)
@@ -182,6 +186,7 @@ export function createUpdater({db,dataDir,installed,channel=releaseChannel(),now
         save.run(key,JSON.stringify(switched))
         // total_changes includes our own write even if a file lock forces rollback.
         backup.revision=revision.get().id
+        checkDeadline()
         renameSync(stage,exe)
         staged=false
         db.exec('COMMIT')
@@ -210,13 +215,17 @@ export function createUpdater({db,dataDir,installed,channel=releaseChannel(),now
       if(state.automatic&&now()-(state.checked||0)>86400000)void check(true)
       return false
     }
-    if(!idle){deadline=null;return false}
+    if(!idle){deadline=null;delete queued.waitingForDatabase;return false}
     if(!deadline){deadline=now()+60000;return false}
     try{
+      checkDeadline()
       replace(queued.info)
       return true
     }catch(e){
-      if((databaseBusy(e)||['EBUSY','EACCES','EPERM'].includes(e.code))&&now()<deadline)return false
+      if((databaseBusy(e)||['EBUSY','EACCES','EPERM'].includes(e.code))&&now()<deadline){
+        queued.waitingForDatabase=databaseBusy(e)
+        return false
+      }
       state.message='无法切换版本。'+(databaseBusy(e)?'项目数据库仍在使用，请稍后重试。':String(e.message).slice(0,200))
       state.automatic=false
       queued=undefined

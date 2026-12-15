@@ -81,6 +81,91 @@ test('idle upgrade and rollback keep the bound directory, backups and new record
   assert.equal(db.prepare('SELECT count(*) AS n FROM projects').get().n,2)
   assert.equal(boot().view().automatic,false)
 })
+test('a rejected update request cannot install, roll back or enable automatic updates after unlock',async t=>{
+  for(const action of ['install','auto','rollback']){
+    const {dataDir,boot,exe}=sandbox(t)
+    let updater=boot()
+    let {sha256}=await updater.manage({action:'check'})
+    if(action==='rollback'){
+      await updater.manage({action:'install',confirm:true,sha256})
+      updater.tick(true)
+      assert.equal(updater.tick(true),true)
+      updater=boot({version,bundle,commit})
+      sha256=updater.view().previousHash
+    }
+    const writer=new DatabaseSync(join(dataDir,'workbench.sqlite'))
+    try{
+      writer.exec('BEGIN IMMEDIATE')
+      await assert.rejects(updater.manage({action,confirm:true,sha256,enabled:true}),/数据库|locked/)
+    }finally{writer.close()}
+    assert.equal(updater.view().queued,undefined,action)
+    assert.equal(updater.view().automatic,false)
+    assert.equal(updater.tick(true),false)
+    assert.equal(updater.tick(true),false)
+    assert.deepEqual(readFileSync(exe),action==='rollback'?newerExe:oldExe)
+    assert.equal((await updater.manage({action,confirm:true,sha256,enabled:true})).queued,action==='auto'?'install':action)
+    assert.equal(updater.tick(true),false)
+    assert.equal(updater.tick(true),true)
+    assert.deepEqual(readFileSync(exe),action==='rollback'?oldExe:newerExe)
+  }
+})
+
+test('the retry window expires before replacement even when the lock clears between checks',async t=>{
+  const {db,exe,installed,dataDir}=sandbox(t)
+  let time=1000
+  const updater=createUpdater({db,dataDir,installed,channel:fake(),now:()=>time})
+  const {sha256}=await updater.manage({action:'check'})
+  await updater.manage({action:'install',sha256,confirm:true})
+  const lock=lockExecutable(t,exe)
+  assert.equal(updater.tick(true),false)
+  assert.equal(updater.tick(true),false)
+  time+=61000
+  lock(false)
+  assert.equal(updater.tick(true),false)
+  assert.equal(updater.view().queued,undefined)
+  assert.equal(updater.working(),false)
+  assert.match(updater.view().message,/超时/)
+  assert.deepEqual(readFileSync(exe),oldExe)
+})
+
+test('a blocked cancellation immediately drops the switch and persists the opt-out on unlock',async t=>{
+  const {dataDir,boot,exe}=sandbox(t)
+  const updater=boot()
+  await updater.manage({action:'auto',enabled:true,confirm:true})
+  const writer=new DatabaseSync(join(dataDir,'workbench.sqlite'))
+  try {
+    writer.exec('BEGIN IMMEDIATE')
+    const state=await updater.manage({action:'cancel'})
+    assert.equal(state.queued,undefined)
+    assert.equal(state.automatic,false)
+    assert.equal(updater.tick(true),false)
+    assert.equal(updater.working(),true)
+  }finally{writer.close()}
+  assert.equal(updater.tick(true),false)
+  assert.equal(updater.working(),false)
+  assert.equal(boot().view().automatic,false)
+  assert.deepEqual(readFileSync(exe),oldExe)
+})
+
+test('expiry during backup rolls back the switch record before the executable moves',async t=>{
+  const {db,dataDir,installed,exe,boot}=sandbox(t)
+  let time=1000
+  const updater=createUpdater({db,dataDir,installed,channel:fake(),now:()=>time})
+  const {sha256}=await updater.manage({action:'check'})
+  await updater.manage({action:'install',sha256,confirm:true})
+  const exec=db.exec.bind(db)
+  t.mock.method(db,'exec',sql=>{
+    if(sql==='BEGIN IMMEDIATE')time+=61000
+    return exec(sql)
+  })
+  assert.equal(updater.tick(true),false)
+  assert.equal(updater.tick(true),false)
+  assert.equal(db.isTransaction,false)
+  assert.deepEqual(readFileSync(exe),oldExe)
+  assert.match(boot().view().message,/超时/)
+  assert.equal(boot().view().previous,undefined)
+})
+
 function lockExecutable(t,exe){
   const original=fs.renameSync
   let locked=true
