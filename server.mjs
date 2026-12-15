@@ -214,13 +214,18 @@ const handoffSeparator = new RegExp(
 )
 let invalidation
 
+function agentDetails(agent) {
+  const details = connections.describe(agent, connectionCheckDir)
+  details.capabilities = capabilities[agent]
+  details.contextProfile = contextBudgets.profile(agent,details.route)
+  return details
+}
+
 function savedAgents() {
   const saved = new Map(readLaunchers.all().map(row => [row.agent, row]))
   return Object.entries(agents).map(([agent, { label }]) => {
     const row = saved.get(agent)
-    const details = connections.describe(agent, connectionCheckDir)
-    details.capabilities = capabilities[agent]
-    details.contextProfile = contextBudgets.profile(agent,details.route)
+    const details = agentDetails(agent)
     return row ? { agent, label, file: row.file, version: row.version, status: 'configured', ...details }
       : { agent, label, status: 'unscanned', ...details }
   })
@@ -230,7 +235,7 @@ function configureAgents() {
   if (!agentScan) {
     agentScan = repairCodexLauncher(db).then(repaired => {
       if (repaired) loadAgentLaunchers(readLaunchers.all())
-      return discoverAgentLaunchers()
+      return discoverAgentLaunchers(managedRuntimes)
     }).then(results => {
       const store = db.prepare(`
         INSERT INTO agent_launchers (agent, file, kind, version) VALUES (?, ?, ?, ?)
@@ -254,7 +259,7 @@ function configureAgents() {
       return results.map(({ agent, file, version, status }) => ({
         agent, label: agents[agent].label, file, version, status,
         previousSaved: status !== 'configured' && saved.has(agent),
-        ...connections.describe(agent, connectionCheckDir),
+        ...agentDetails(agent),
       }))
     }).finally(() => { agentScan = undefined })
   }

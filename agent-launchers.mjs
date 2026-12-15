@@ -54,12 +54,13 @@ function pathLaunchers(name, command = commands[name]) {
   return pathFolders().map(folder => fileLauncher(name, join(folder, file))).filter(Boolean)
 }
 
-function npmLauncher(name, folder) {
+function npmLauncher(name, folder, managedVersion) {
   const packageName = npmPackages[name]
   if (!folder || !packageName) return null
   const root = join(folder, 'node_modules', packageName)
   try {
-    const { bin } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
+    const { bin, name: declared, version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
+    if (managedVersion && (declared !== packageName || version !== managedVersion)) return null
     const target = typeof bin === 'string' ? bin : bin?.[commands[name]]
     if (typeof target !== 'string' || isAbsolute(target)) return null
     const file = join(root, target)
@@ -248,7 +249,7 @@ function managedLaunchers(agent, folder) {
   const path = join(folder, agent)
   try {
     return readdirSync(path, { withFileTypes: true }).filter(entry => entry.isDirectory() && versionsPattern.test(entry.name))
-      .map(entry => npmLauncher(agent, join(path, entry.name))).filter(Boolean)
+      .map(entry => npmLauncher(agent, join(path, entry.name), entry.name.replace(/-workbench-[a-f0-9]{8}$/, ''))).filter(Boolean)
   } catch { return [] }
 }
 
@@ -331,7 +332,7 @@ export async function installAgentPackage(agent, version, folder) {
   const installation = (async () => {
     const root = join(folder, agent)
     const preferred = join(root, version)
-    const existing = npmLauncher(agent, preferred)
+    const existing = npmLauncher(agent, preferred, version)
     if (existing && await versionOf(agent, existing) === version) return
     const target = existsSync(preferred) ? join(root, version + '-workbench-' + randomUUID().slice(0, 8)) : preferred
     if (process.platform === 'win32' && !isFile(join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js'))) {
@@ -345,7 +346,7 @@ export async function installAgentPackage(agent, version, folder) {
     try {
       await exec(isFile(npm) ? process.execPath : 'npm', isFile(npm) ? [npm, ...args] : args, { windowsHide: true, timeout: 600000 })
     } catch { throw Error('npm 安装未成功。当前使用的版本保持原样。') }
-    const installed = npmLauncher(agent, staging)
+    const installed = npmLauncher(agent, staging, version)
     if (!installed || await versionOf(agent, installed) !== version) throw Error('已下载的启动程序未通过版本检查。')
     renameSync(staging, target)
   })()
@@ -353,22 +354,30 @@ export async function installAgentPackage(agent, version, folder) {
   try { await installation } finally { installing.delete(key) }
 }
 
-export async function discoverAgentLaunchers() {
+// Keep the existing launcher order. Only an otherwise empty first scan may
+// adopt a managed runtime. An invalid saved path must not switch providers.
+export async function probeAgentLaunchers(agent, candidates, managedFolder) {
+  if (!candidates.length) {
+    candidates = managedLaunchers(agent, managedFolder)
+    if (candidates.length > 1) return { agent, status: 'choose' }
+  }
+  const tried = new Set()
+  let failed
+  for (const launcher of candidates) {
+    const key = pathKey(launcher.file)
+    if (tried.has(key)) continue
+    tried.add(key)
+    const version = await versionOf(agent, launcher).catch(() => null)
+    if (version && isAbsolute(launcher.file)) return { agent, ...launcher, version, status: 'configured' }
+    failed ||= launcher
+  }
+  return { agent, file: failed?.file, status: failed ? 'unverified' : 'missing' }
+}
+
+export async function discoverAgentLaunchers(managedFolder) {
   const registered = await windowsInstallations()
-  return Promise.all(Object.keys(commands).map(async agent => {
-    const override = explicitLauncher(agent)
-    const selected = override || configured.get(agent)
-    const candidates = selected ? [selected] : installedLaunchers(agent, registered)
-    const tried = new Set()
-    let failed
-    for (const launcher of candidates) {
-      const key = pathKey(launcher.file)
-      if (tried.has(key)) continue
-      tried.add(key)
-      const version = await versionOf(agent, launcher).catch(() => null)
-      if (version && isAbsolute(launcher.file)) return { agent, ...launcher, version, status: 'configured' }
-      failed ||= launcher
-    }
-    return { agent, file: failed?.file, status: failed ? 'unverified' : 'missing' }
+  return Promise.all(Object.keys(commands).map(agent => {
+    const selected = explicitLauncher(agent) || configured.get(agent)
+    return probeAgentLaunchers(agent, selected ? [selected] : installedLaunchers(agent, registered), managedFolder)
   }))
 }

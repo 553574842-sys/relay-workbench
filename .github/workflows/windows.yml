@@ -21,9 +21,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24.12.0'
+          node-version: '24.24.0'
       - name: Install locked runtime and WebView2 SDK
         run: |
           npm.cmd ci --prefix packaging --ignore-scripts --no-audit --no-fund
@@ -63,6 +64,19 @@ jobs:
           path: ${{ runner.temp }}/portable/
           if-no-files-found: error
           retention-days: 14
+      - name: Verify fresh installations of four real CLIs without accounts
+        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+        timeout-minutes: 12
+        run: |
+          $head=git rev-parse HEAD
+          if ($env:GITHUB_EVENT_NAME -ne 'workflow_dispatch') {
+            git diff --quiet HEAD^ HEAD -- agent-launchers.mjs packaging/installed-agents.mjs packaging/smoke-release.mjs .github/workflows/windows.yml
+            if ($LASTEXITCODE -eq 0) { Write-Output 'Launcher inputs unchanged'; exit 0 }
+            if ($LASTEXITCODE -ne 1) { throw 'Cannot identify changed launcher inputs' }
+          }
+          $url='https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.31-6688508300099584/windows-x64/cli_windows_x64.exe'
+          Invoke-WebRequest -Uri $url -OutFile "$env:RUNNER_TEMP/relay-agy.exe" -TimeoutSec 180
+          node packaging/smoke-release.mjs "$env:RUNNER_TEMP/portable" $head --installed-agents
 
   release:
     needs: windows

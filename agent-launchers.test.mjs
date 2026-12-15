@@ -1,6 +1,37 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { codexStoreUpdate, nativeRelease } from './agent-launchers.mjs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { codexStoreUpdate, nativeRelease, probeAgentLaunchers } from './agent-launchers.mjs'
+
+test('first scan finds one managed CLI and never replaces an existing or broken selection', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'relay-cli-scan-'))
+  t.after(() => rmSync(root, { recursive:true, force:true }))
+  function install(folder, version, name = '@deepseek-ai/dsh') {
+    const pkg = join(root, 'dsh', folder, 'node_modules', '@deepseek-ai', 'dsh')
+    mkdirSync(pkg, { recursive:true })
+    writeFileSync(join(pkg, 'package.json'), JSON.stringify({ name, version, bin:{ dsh:'entry.mjs' } }))
+    const file = join(pkg, 'entry.mjs')
+    writeFileSync(file, 'console.log(' + JSON.stringify(version) + ')')
+    return file
+  }
+  const scan = (...files) => probeAgentLaunchers('dsh', files.map(file => ({file,kind:'node'})), root)
+  install('.install-temp', '1.0.0')
+  install('1.1.0', '1.1.0', 'other')
+  install('1.2.0', '1.2.1')
+  assert.equal((await scan()).status, 'missing')
+  const first = install('1.3.0-rc.2', '1.3.0-rc.2')
+  assert.deepEqual(await scan(), {agent:'dsh', status:'configured', kind:'node', file:first, version:'1.3.0-rc.2'})
+  const bad = join(root, 'missing.mjs')
+  assert.deepEqual(await scan(bad), {agent:'dsh', status:'unverified', file:bad})
+  const external = join(root,'external.mjs')
+  writeFileSync(external, "console.log('1.0.0')")
+  assert.equal((await scan(external)).file, external)
+  install('1.4.0-workbench-a1b2c3d4', '1.4.0')
+  assert.deepEqual(await scan(), {agent:'dsh', status:'choose'})
+  assert.equal((await scan(first)).file, first)
+})
 
 test('native release comparison uses fixed Windows feeds and never accesses installer URLs', async () => {
   const seen = []

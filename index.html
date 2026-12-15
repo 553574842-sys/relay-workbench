@@ -1761,6 +1761,7 @@
       advanced.append(routing)
     }
     if (state === 'missing') {
+      if (agent.status === 'choose') overview.append(element('p', '找到多个工作台版本，请在「安装与版本」中选择。', 'muted'))
       overview.append(button('安装与版本', () => {
         advanced.open = true
         advancedTitle.focus()

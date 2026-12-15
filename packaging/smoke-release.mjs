@@ -11,7 +11,10 @@ import {once} from 'node:events'
 import {setTimeout as delay} from 'node:timers/promises'
 import {hash,fileHash} from '../release-channel.mjs'
 
-const [folder,commit,previousFolder,previousCommit]=process.argv.slice(2)
+import {cleanAgentEnvironment,verifyInstalledAgents} from './installed-agents.mjs'
+
+const realAgents=process.argv[4]==='--installed-agents'
+const [folder,commit,previousFolder,previousCommit]=process.argv.slice(2,realAgents?4:undefined)
 function build(directory,revision){
   const exe=resolve(directory,'RelayWorkbench.exe')
   const manifest=JSON.parse(readFileSync(resolve(directory,'release.json'),'utf8'))
@@ -42,7 +45,7 @@ async function api(path,input){
 }
 // Fixture executables never contact providers or reuse desktop account settings.
 const fixture=fileURLToPath(new URL('./fixture-agent.mjs',import.meta.url))
-const env={...process.env,WORKBENCH_DATA:data,WORKBENCH_PORT:port,WORKBENCH_CC_SWITCH_DB:join(data,'empty.db'),
+const env=realAgents?cleanAgentEnvironment(data,port):{...process.env,WORKBENCH_DATA:data,WORKBENCH_PORT:port,WORKBENCH_CC_SWITCH_DB:join(data,'empty.db'),
   WORKBENCH_CODEX:fixture,WORKBENCH_CLAUDE:fixture,WORKBENCH_AGY:fixture,WORKBENCH_DSH:fixture,
   WORKBENCH_GROKBOT:join(data,'absent.exe'),CODEX_HOME:join(data,'codex'),CLAUDE_CONFIG_DIR:join(data,'claude'),
   DSH_HOME:join(data,'dsh'),HOME:data}
@@ -122,7 +125,7 @@ async function verifyPending(project,id){
   return review.token
 }
 
-try {
+async function verifyFixture(){
   sampleProject()
   await boot(initial)
   const {id:project}=await api('projects',{cwd})
@@ -143,6 +146,13 @@ try {
   assert.equal(await verifyPending(project,id),token)
   assert.ok(!(await api('state?project='+project)).todos.some(t=>t.title==='Only after backup'))
   console.log('Portable desktop OK',initial.commit,'to',commit,'fixture scan, simulated CLIs, real node tests, pending review, restored backup')
+}
+
+try {
+  if(realAgents) {
+    await boot(current)
+    await verifyInstalledAgents({data,env,api,restart:async()=>{await stop();await boot(current)}})
+  } else await verifyFixture()
 }finally{
   if(running)await stop()
   assert.equal(realpathSync.native(data),data)
