@@ -37,6 +37,24 @@ function downloadProgress(env) {
   } catch { return {} }
 }
 
+// Poll a single job. Only a lost response may be retried, never installation
+// or an explicit failure returned by the workbench.
+export async function readInstallStatus(api,agent,id) {
+  for(let attempt=1; ; attempt++){
+    try {
+      const job=await api('agents/install-status',{agent,id})
+      assert.equal(job.id,id,'Unexpected installation job')
+      assert.equal(job.agent,agent,'Unexpected installation agent')
+      return job
+    }catch(error){
+      const reason=error.cause?.code
+      if(attempt>=3||!['UND_ERR_SOCKET','ECONNRESET','EPIPE'].includes(reason))throw error
+      console.log(agent,'retry status',attempt,reason)
+      await delay(250*attempt)
+    }
+  }
+}
+
 export async function verifyInstalledAgents({data,env,api,restart}) {
   const names=['codex','claude','dsh','antigravity']
   const initial=await api('agents/scan',{})
@@ -60,7 +78,7 @@ export async function verifyInstalledAgents({data,env,api,restart}) {
     for(let poll=1; job.status==='installing'; poll++){
       assert.ok(poll<=330,'Installation exceeded server time limit')
       await delay(2000)
-      job=await api('agents/install-status',{agent,id:job.id})
+      job=await readInstallStatus(api,agent,job.id)
       if(poll%15===0||job.status!=='installing')console.log(agent,job.status,Math.round((Date.now()-job.started)/1000),'seconds',downloadProgress(env))
     }
     assert.equal(job.status,'done',job.error)

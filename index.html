@@ -1558,6 +1558,7 @@
     if (!['antigravity', 'grokbot'].includes(agent.agent)) {
       async function followInstallation(job) {
         agent.installation = job
+        let lostResponses = 0
         fetchPackage.disabled = load.disabled = true
         try {
           while (job.status === 'installing') {
@@ -1565,8 +1566,13 @@
             result.textContent = '正在安装 ' + agent.label + ' ' + job.version + ' · ' + seconds + ' 秒'
             await new Promise(resolve => setTimeout(resolve, 2000))
             if (!section.isConnected) return
-            job = await api('agents/install-status', { agent: agent.agent, id: job.id })
-            agent.installation = job
+            try {
+              job = await api('agents/install-status', { agent: agent.agent, id: job.id })
+              lostResponses = 0
+              agent.installation = job
+            } catch (error) {
+              if (!(error instanceof TypeError) || ++lostResponses >= 3) throw error
+            }
           }
           if (job.status === 'failed') throw Error(job.error)
           showVersions(await api('agents/versions', { agent: agent.agent }))

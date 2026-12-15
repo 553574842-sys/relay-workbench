@@ -4,6 +4,26 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { codexStoreUpdate, nativeRelease, probeAgentLaunchers, createAgentInstaller } from './agent-launchers.mjs'
+import {readInstallStatus} from './packaging/installed-agents.mjs'
+
+test('lost installer status responses retry the same read but never replay an install or ignore an explicit failure',async()=>{
+  const requests=[]
+  const lost=()=>new TypeError('fetch failed',{cause:{code:'UND_ERR_SOCKET'}})
+  const poll=async(path,data)=>{
+    requests.push([path,data])
+    if(requests.length<3)throw lost()
+    return {...data,status:'done'}
+  }
+  assert.equal((await readInstallStatus(poll,'claude','test-id')).status,'done')
+  assert.deepEqual(requests,Array(3).fill(['agents/install-status',{agent:'claude',id:'test-id'}]))
+  let failures=0
+  await assert.rejects(readInstallStatus(async()=>{failures++;throw Error('explicit failure')},'claude','test-id'),/explicit failure/)
+  assert.equal(failures,1)
+  await assert.rejects(readInstallStatus(async()=>({agent:'claude',id:'other'}),'claude','test-id'),/Unexpected installation job/)
+  let disconnected=0
+  await assert.rejects(readInstallStatus(async()=>{disconnected++;throw lost()},'claude','test-id'),/fetch failed/)
+  assert.equal(disconnected,3)
+})
 
 test('the same install survives client reconnects, holds the upgrade lock and allows retry after failure',async()=>{
   const attempts=[]

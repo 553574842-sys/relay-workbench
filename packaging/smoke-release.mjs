@@ -40,7 +40,7 @@ mkdirSync(cwd)
 async function api(path,input){
   const response=await fetch(origin+'/api/'+path,input?{method:'POST',headers:{origin,'x-workbench':'1','content-type':'application/json'},body:JSON.stringify(input)}:{})
   const body=await response.json()
-  assert.ok(response.ok,body.error)
+  assert.ok(response.ok,path+' · '+body.error)
   return body
 }
 // Fixture executables never contact providers or reuse desktop account settings.
@@ -157,14 +157,23 @@ async function verifyFixture(){
   console.log('Portable desktop OK',initial.commit,'to',commit,'fixture scan, simulated CLIs, real node tests, pending review, restored backup')
 }
 
+let failure
 try {
   if(realAgents) {
     await boot(current)
     await verifyInstalledAgents({data,env,api,restart:async()=>{await stop();await boot(current)}})
   } else await verifyFixture()
-}finally{
+}catch(error){
+  failure=error
+}
+try {
   if(running)await stop()
   assert.equal(realpathSync.native(data),data)
   await rm(data,{recursive:true,maxRetries:5,retryDelay:500})
   assert.equal(existsSync(data),false,'Temporary smoke directory was not removed')
+}catch(error){
+  // A background installation may correctly veto shutdown after a failed check.
+  if(failure)throw new AggregateError([failure,error],'Verification and cleanup both failed')
+  throw error
 }
+if(failure)throw failure
