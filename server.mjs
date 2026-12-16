@@ -6,6 +6,7 @@ import {createKit} from './project-kit.mjs'
 import {BrowserFailure,checkPrompt,requestedPreview,parseChecks,verifyPage,createBrowserEvidence} from './browser-verification.mjs'
 import {findPreviewSource} from './preview-source.mjs'
 import {createFlowAPI} from './flow-api.mjs'
+import {imageTask,maxImageBytes} from './flow-images.mjs'
 import {createFlowRunner} from './flow-runner.mjs'
 import {usesLogic} from './flow-logic.mjs'
 import {createCompanion} from './companion.mjs'
@@ -1938,12 +1939,12 @@ function resumeTodo(project, todo, data) {
   return launch(project, template.steps, todo.run, { ...todo, notes }, template)
 }
 
-async function readBody(req,raw=false) {
+async function readBody(req,raw=false,limit=160000) {
   let bytes = 0
   const parts = []
   for await (const part of req) {
     bytes += part.length
-    if (bytes > 160000) throw new Error('请求过大。')
+    if (bytes > limit) throw new Error('请求过大。')
     parts.push(part)
   }
   if(raw)return Buffer.concat(parts)
@@ -2155,6 +2156,13 @@ export const server = createServer(async (req, res) => {
       const run = url.searchParams.get('run')
       return reply(res, run ? scheduledReports.detail(project, run) : scheduledReports.list(project))
     }
+    if(req.method==='GET'&&url.pathname==='/api/flow/image') {
+      if(req.headers['sec-fetch-site']&&req.headers['sec-fetch-site']!=='same-origin')return reply(res,{},403)
+      const image=flows.image(projectFor(url.searchParams.get('project')).id,Number(url.searchParams.get('run')))
+      if(!image)return reply(res,{},404)
+      res.writeHead(200,{'content-type':image.type,'cache-control':'no-store','cross-origin-resource-policy':'same-origin','x-content-type-options':'nosniff'})
+      return res.end(image.content)
+    }
     if(req.method==='GET'&&url.pathname==='/api/browser-proof'){
       if(req.headers['sec-fetch-site']&&req.headers['sec-fetch-site']!=='same-origin')return reply(res,{},403)
       const image=browserProof.get(projectFor(url.searchParams.get('project')).id,Number(url.searchParams.get('id')))
@@ -2167,6 +2175,12 @@ export const server = createServer(async (req, res) => {
     }
     if (req.method !== 'POST') return reply(res, { error: '未找到' }, 404)
     if (req.headers.origin !== `http://${req.headers.host}` || req.headers['x-workbench'] !== '1') return reply(res, { error: '请求来源无效' }, 403)
+    if(url.pathname==='/api/flow/image') {
+      const project=projectFor(url.searchParams.get('project'))
+      const image=await readBody(req,true,maxImageBytes)
+      if(upgrading)throw Error('工作台正在升级。')
+      return reply(res,flows.decide(project,{id:Number(url.searchParams.get('id')),token:req.headers['x-flow-token'],accept:true},image))
+    }
     const data = await readBody(req)
     if (upgrading) return reply(res, { error: '工作台正在升级。' }, 503)
     if (url.pathname === '/api/storage') {
@@ -2323,6 +2337,7 @@ export const server = createServer(async (req, res) => {
       if(data.action==='discard') { desk.discard(project.id,data.token); return reply(res,{}) }
       throw Error('分工操作无效。')
     }
+    if (url.pathname === '/api/flow/image-task') return reply(res,flows.start(project,imageTask(data.prompt)))
     if (url.pathname === '/api/flow/publication') return reply(res,flowApi.manage(project,data))
     if (url.pathname === '/api/flow/decision') return reply(res,flows.decide(project,data))
     if (url.pathname === '/api/workflows') {

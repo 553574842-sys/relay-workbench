@@ -94,6 +94,7 @@
               <button type="button" data-agent="DSH" aria-pressed="false" disabled>@DSH</button>
               <button type="button" data-agent="Antigravity" aria-pressed="false" disabled>@Antigravity</button>
               <button type="button" data-agent="GrokBot" aria-pressed="false" disabled>@GrokBot</button>
+              <button type="button" data-agent="Midjourney" aria-pressed="false" disabled>@Midjourney · 手动导入</button>
             </div>
           </details>
           <select id="mode" aria-label="执行权限" disabled>
@@ -756,7 +757,7 @@
   const get = id => document.getElementById(id)
   const labels = { codex: 'Codex', claude: 'Claude Code', dsh: 'DeepSeek Harness', antigravity: 'Antigravity', grokbot: 'Grok Bot', localtest:'独立测试', flow:'工作流' }
   const agentSymbols = { codex: '›_', claude: 'C', dsh: 'D', antigravity: 'A', grokbot: 'G', localtest:'✓', flow:'◇' }
-  const mentionPrefix = /^@(codex|claude(?:[ -]code)?|ds(?:[ -]?harness|h)|deepseek[ -]?harness|antigravity|agy|grok[ -]?bot)(?:\s+|$)/i
+  const mentionPrefix = /^@(codex|claude(?:[ -]code)?|ds(?:[ -]?harness|h)|deepseek[ -]?harness|antigravity|agy|grok[ -]?bot|midjourney)(?:\s+|$)/i
   const statuses = { paused:'待审批', running: '处理中', done: '已完成', failed: '失败', interrupted: '已停止' }
   const relayStatuses = { ...statuses, approval: '等待批准', stopping: '正在停止', queued: '等待上一棒', skipped: '未执行',
     waiting_external: '等待导入回复',
@@ -990,6 +991,21 @@
       '需要补读时，在任务中写「运行 #编号 原文末尾」或「运行 #编号 原文从第 12001 字开始」。'
     ].filter(Boolean).join('\n')
   }
+  function imageEvidence(id,meta) {
+    const box=element('div',null,'browser-evidence')
+    const photo=element('img')
+    photo.alt='运行 #'+id+' 的手动导入图片'
+    photo.loading='lazy'
+    photo.style.maxWidth='340px'
+    photo.style.maxHeight='260px'
+    photo.style.objectFit='contain'
+    photo.src='/api/flow/image?project='+project.id+'&run='+id
+    const link=element('a','下载原图 · '+meta.width+' × '+meta.height)
+    link.href=photo.src
+    link.download='relay-'+id+'.'+meta.type.split('/')[1]
+    box.append(photo,link)
+    return box
+  }
   function browserEvidence(id,proof) {
     const box=element('div',null,'browser-evidence')
     const state={done:'通过',failed:'失败',declined:'未批准',cancelled:'已停止'}[proof.state]||'未完成'
@@ -1042,6 +1058,7 @@
         actions>0 && '工具请求 · 同意 '+protocol.accepted+' 次，拒绝或过期 '+protocol.denied+' 次'].filter(Boolean)
       if(meta.length) detail.append(element('p',meta.join(' · '),'muted'))
     }
+    if(run.report?.flowNode?.op==='image'&&run.report.flowNode.output)detail.append(imageEvidence(run.id,run.report.flowNode.output))
     if(run.report?.browser)detail.append(browserEvidence(run.id,run.report.browser))
     if (run.progress) detail.append(element('pre', run.progress))
     if (run.error) detail.append(element('p', run.error, 'error'))
@@ -3257,7 +3274,7 @@
       if (workflowView !== view || view.canvasRequest !== request) return
       if (!view.canvas) {
         view.canvas = canvas
-        canvas.connectCanvas({ project: view.project, api, browserEvidence, launchFlow, relayPausePanel, onAgentSettings: openAgentSetup, onRun: returnToConversationAfterRun,
+        canvas.connectCanvas({ project: view.project, api, browserEvidence, imageEvidence, launchFlow, relayPausePanel, onAgentSettings: openAgentSetup, onRun: returnToConversationAfterRun,
           onSaved: items => renderWorkflows(view, items), onReview: returnToGitReview }, view.items)
       }
       if (template) {
@@ -3954,8 +3971,20 @@
 
     if(resume.program) {
       const {gate,token}=resume
-      panel.append(element('strong',gate?'等待人工审批':resume.blocked?.message||'工作流已暂停'))
-      if(gate) {
+      const file=gate?.image?element('input'):null
+      panel.append(element('strong',file?'等待导入图片':gate?'等待人工审批':resume.blocked?.message||'工作流已暂停'))
+      if(file) {
+        file.type='file'
+        file.accept='image/png,image/jpeg,image/webp'
+        file.setAttribute('aria-label','选择图片')
+        file.style.maxWidth='100%'
+        const copy=button('复制提示词',async()=>{
+          try {await navigator.clipboard.writeText(gate.prompt);copy.textContent='已复制'}
+          catch {status.textContent='请选中提示词手动复制。'}
+        },'secondary')
+        panel.append(element('p',gate.prompt,'output'),copy,
+          element('p','请在 Midjourney 生成后选择原图，支持 16 MB 以内的静态 PNG、JPEG 和 WebP。图片保存在本机，后续节点只接收编号、尺寸和校验信息。','muted'),file)
+      } else if(gate) {
         panel.append(element('p',gate.prompt),runLink(gate.run,'查看审批输入 #'+gate.run))
       } else {
         panel.append(element('p','保留已完成的结果，按本次保存的模板和配置重新运行未完成节点。'))
@@ -3965,13 +3994,32 @@
         if(!isCurrent() || (accept?yes:no).disabled) return
         yes.disabled=no.disabled=true
         try {
-          await api('flow/decision',{...body,token,accept})
+          if(file&&accept) {
+            const image=file.files[0]
+            if(!image||image.size>16*1024*1024)throw Error('请选择 16 MB 以内的图片。')
+            file.disabled=true
+            const decoded=await createImageBitmap(image).catch(()=>{throw Error('图片无法打开，请重新选择。')})
+            decoded.close()
+            if(!isCurrent())return
+            const response=await fetch('/api/flow/image?project='+origin+'&id='+relay.id,{
+              method:'POST',headers:{'X-Workbench':'1','X-Flow-Token':token},body:image
+            })
+            if(!response.ok)throw Error((await response.json()).error||'图片导入失败。')
+          } else await api('flow/decision',{...body,token,accept})
           if(isCurrent()) onResumed?.()
           void refresh()
-        } catch(error) {status.textContent=error.message;yes.disabled=no.disabled=false}
+        } catch(error) {
+          if(file)file.disabled=false
+          status.textContent=error.message
+          yes.disabled=no.disabled=false
+        }
       }
-      const yes=button(gate?'批准并继续':'继续',()=>decide(true),'primary')
-      const no=button(gate?'拒绝并停止':'停止工作流',()=>decide(false),'secondary')
+      const yes=button(file?'导入并继续':gate?'批准并继续':'继续',()=>decide(true),'primary')
+      const no=button(file?'取消导入并停止':gate?'拒绝并停止':'停止工作流',()=>decide(false),'secondary')
+      if(file) {
+        yes.disabled=true
+        file.onchange=()=>{yes.disabled=!file.files.length;status.textContent=''}
+      }
       const controls=element('div',null,'actions')
       if(gate && (gate.path.endsWith('/send') || gate.path==='external')) {
         yes.disabled=true
@@ -4096,7 +4144,7 @@
     if (!relay) return
     const awaitingReview = relay.status === 'waiting' && relay.isolated
     const head = element('div', null, 'section-bar')
-    head.append(element('span', awaitingReview ? '等你确认应用' : relay.resume?.gate?'等待人工审批':relayStatuses[relay.status], 'current-relay-status'),
+    head.append(element('span', awaitingReview ? '等你确认应用' : relay.resume?.gate?.image?'等待导入图片':relay.resume?.gate?'等待人工审批':relayStatuses[relay.status], 'current-relay-status'),
       element('small', '接力 #' + relay.id))
     const card = element('div', null, 'current-relay-card')
     card.append(head, element('strong', relay.name || '接力进度'))
@@ -4107,7 +4155,7 @@
     for (const step of relay.steps) {
       const item = element('li')
       item.dataset.state = step.status
-      item.append(element('span', step.op?step.task:labels[step.agent]), element('small', step.status==='paused'&&relay.resume?.gate?'待审批':relayStatuses[step.status]))
+      item.append(element('span', step.op?step.task:labels[step.agent]), element('small', step.status==='paused'&&relay.resume?.gate?(relay.resume.gate.image?'待导入图片':'待审批'):relayStatuses[step.status]))
       steps.append(item)
     }
     card.append(steps)
@@ -4130,14 +4178,14 @@
     if (!old || old.folded !== folded) section.open = !folded
     const title = relay.name || '接力进度'
     const attempts = relay.attempt ? ' · 返工第 ' + relay.attempt + ' 次' : ''
-    const label = relay.undone ? '已撤销应用' : relay.isolated && relay.status === 'confirmed' ? '已确认并应用' : relay.resume?.gate?'等待人工审批':relayStatuses[relay.status]
+    const label = relay.undone ? '已撤销应用' : relay.isolated && relay.status === 'confirmed' ? '已确认并应用' : relay.resume?.gate?.image?'等待导入图片':relay.resume?.gate?'等待人工审批':relayStatuses[relay.status]
     section.replaceChildren(element('summary', title + (relay.parallel ? ' · 并行审查' : '') + ' · ' + label + attempts))
     if (relay.delegation) section.append(delegationEvidence(relay))
     if (relay.reviewError) section.append(element('p', relay.reviewError, 'error'))
     const list = element('ol', null, 'panel-list')
     for (const [index, step] of relay.steps.entries()) {
       const row = element('li')
-      row.append(document.createTextNode((step.op?step.task:labels[step.agent]) + ' · ' + (step.status==='paused'&&relay.resume?.gate?'待审批':relayStatuses[step.status]) + ' '))
+      row.append(document.createTextNode((step.op?step.task:labels[step.agent]) + ' · ' + (step.status==='paused'&&relay.resume?.gate?(relay.resume.gate.image?'待导入图片':'待审批'):relayStatuses[step.status]) + ' '))
       if (step.run) row.append(runLink(step.run, '#' + step.run))
       if (step.progress && step.status === 'running') row.append(element('p', step.progress, 'output'))
       if (step.route) row.append(element('small', routeSummary(step, relay.steps), 'muted'))
@@ -4272,7 +4320,7 @@
 
   function row(run) {
     const old = runElements.get(run.id)
-    const displayOutput = run.error && run.output.trim() === run.error.trim() ? '' : run.output
+    const displayOutput = run.report?.flowNode?.op==='image' || (run.error && run.output.trim() === run.error.trim()) ? '' : run.output
     const signature = JSON.stringify({ ...run, output: undefined, preview:previewRuns.has(run.id) })
     if (old?.signature === signature) {
       if (old.rawOutput !== displayOutput) {
@@ -4326,6 +4374,7 @@
       }, 'secondary'))
     }
     if (run.awaitingGrokBot && !run.stopping) body.append(grokBotHandoff(run))
+    if(run.report?.flowNode?.op==='image'&&run.report.flowNode.output)body.append(imageEvidence(run.id,run.report.flowNode.output))
     if(run.report?.grokReceipt){
       const r=run.report.grokReceipt
       body.append(element('small','Grok Bot 例程 · '+r.destination+' · '+({done:'已回传',failed:'失败',cancelled:'已停止接收'}[r.state]||r.state)+' · '+r.delivery.slice(0,8),'muted'))
@@ -4728,13 +4777,14 @@
 
   function syncComposer() {
     const target = mentionedAgent(get('message').value)
-    get('agent-choice').textContent = labels[target] || '选择 Agent'
+    get('agent-choice').textContent = target==='midjourney'?'Midjourney · 手动导入':labels[target] || '选择 Agent'
     document.querySelectorAll('[data-agent]').forEach(node => {
       node.setAttribute('aria-pressed', String(target === node.dataset.agent.toLowerCase()))
     })
     const mode = get('mode')
-    mode.querySelector('option[value="write"]').disabled = target === 'grokbot'
-    if (target === 'grokbot') mode.value = 'review'
+    const readOnly = target === 'grokbot' || target === 'midjourney'
+    mode.querySelector('option[value="write"]').disabled = readOnly
+    if (readOnly) mode.value = 'review'
     mode.dataset.write = String(mode.value === 'write')
     if(handoff?.context) updateHandoffPreview()
     renderAgentDispatch()
@@ -5008,11 +5058,17 @@
     try {
       const mode = get('mode').value
       const draft = handoff
+      const manualImage=mentionedAgent(sent)==='midjourney'
+      if(manualImage&&draft) {
+        get('status').textContent='请先完成或取消当前交接，再单独发起图片导入。'
+        return
+      }
       if (draft?.context && draft.previewKey!==JSON.stringify(handoffRequest()) && !await readHandoffPreview(draft)) {
         if(handoff===draft) get('handoff-preview').open=true
         return
       }
-      const result = handoff?.todo
+      const result = manualImage ? await action('flow/image-task',{prompt:sent.trimStart().replace(mentionPrefix,'')})
+        : handoff?.todo
         ? await action('todo', { action: 'resume', id: handoff.todo, source: handoff.source, token: handoff.token, note: sent, mode, suggestion })
         : await action('run', { message: sent, suggestion, handoff: handoff?.source, handoffReport: handoff?.context ? handoffReport() : undefined,
           allowRead:Boolean(handoff?.context && get('handoff-allow-read').checked), previewToken: handoff?.token, branch: handoff?.branch, mode })

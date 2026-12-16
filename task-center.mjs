@@ -50,7 +50,7 @@ export function createTaskCenter(db, active) {
       const target = pending || kind === 'run' ? 'run' : kind === 'report' ? 'report'
         : status === 'waiting' && row.isolated && !approval ? 'review' : 'canvas'
       const reason = pending ? (active.get(pending.id).approval ? '等待批准' : '等待导入回复')
-        : approval ? '等待人工审批' : status === 'paused' ? title(row.reason) : ''
+        : approval ? row.reason==='等待导入图片'?row.reason:'等待人工审批' : status === 'paused' ? title(row.reason) : ''
       items.push({ kind, id: row.id, project: row.project, cwd: row.cwd, title: title(row.title), created: row.created,
         status, target, reason, run: pending?.id, stage: row.stage ?? current[0]?.stage,
         agents: [...new Set(current.map(run => run.agent))] })

@@ -1,6 +1,7 @@
 import {randomUUID,createHash} from 'node:crypto'
 import {executeProgram,freezeProgram,FlowPause,display,checkedValue} from './flow-logic.mjs'
 import {createDataNodes,sendsData} from './flow-data.mjs'
+import {inspectImage} from './flow-images.mjs'
 import {documentCheck} from './scheduled-reports.mjs'
 import {describeTest} from './suite-node.mjs'
 import {redactConnectionText,routeIssue} from './agent-connections.mjs'
@@ -21,6 +22,8 @@ const safeError=e=>redactConnectionText(e?.message||'工作流执行失败。').
 export function createFlowRunner({db,workflows,transact,updated,executionProject,makeWorkspace,review,connections,
   constraints,snapshot,checkIdle,startStep,runDetail,stale,prepareRecall,changes,onFinish}) {
   db.exec('CREATE TABLE IF NOT EXISTS flow_receipts (batch INTEGER NOT NULL REFERENCES relay_batches(id), path TEXT NOT NULL, run INTEGER NOT NULL REFERENCES runs(id), value TEXT, PRIMARY KEY(batch,path))')
+  db.exec('CREATE TABLE IF NOT EXISTS flow_images (run INTEGER PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE, type TEXT NOT NULL, content BLOB NOT NULL)')
+  const getImage=db.prepare('SELECT type,content FROM flow_images i JOIN runs r ON r.id=i.run WHERE r.project=? AND i.run=? AND r.status=\'done\'')
   const read=db.prepare('SELECT run,value FROM flow_receipts WHERE batch=? AND path=?')
   const save=db.prepare('INSERT OR REPLACE INTO flow_receipts(batch,path,run,value) VALUES(?,?,?,?)')
   const status=db.prepare('SELECT status FROM relay_batches WHERE id=?')
@@ -107,13 +110,15 @@ export function createFlowRunner({db,workflows,transact,updated,executionProject
     return {batch}
   }
 
-  function decide(project,data) {
+  function decide(project,data,image) {
     const relay=workflows.getCheckpoint(project.id,data.id)
     const {gate,token}=relay.cursor||{}
     if(!relay.setup.program||relay.status!=='paused'||!token||token!==data.token||typeof data.accept!=='boolean'||running.has(relay.id))
       throw Error('审批或续跑位置已变化，请重新查看。')
     const prior=gate && read.get(relay.id,gate.path)
     if(gate && (prior?.run!==gate.run || !JSON.parse(prior.value)?.pending)) throw Error('本次审批已经处理。')
+    if(image && !(data.accept&&gate?.image)) throw Error('当前节点不接受图片。')
+    const imported=data.accept&&gate?.image?inspectImage(image):null
     if(data.accept) {
       checkIdle(project)
       checkTool(project.id,relay.setup.program.kit)
@@ -138,6 +143,14 @@ export function createFlowRunner({db,workflows,transact,updated,executionProject
         value.approved=data.accept
         db.prepare("UPDATE runs SET status=?,error=? WHERE project=? AND id=? AND status='paused'").run(state,data.accept?'':'人工未通过',project.id,gate.run)
         db.prepare("UPDATE run_reports SET report=json_set(report,'$.flowNode.decision',?) WHERE run=?").run(data.accept?'已批准':'已拒绝',gate.run)
+        if(imported) {
+          value.output={run:gate.run,...imported}
+          const text=JSON.stringify(value.output)
+          const summary='已手动导入图片 · '+imported.width+' × '+imported.height+' · 运行 #'+gate.run
+          db.prepare('INSERT INTO flow_images(run,type,content) VALUES(?,?,?)').run(gate.run,imported.type,image)
+          db.prepare('UPDATE runs SET output=? WHERE id=? AND project=?').run(text,gate.run,project.id)
+          db.prepare("UPDATE run_reports SET report=json_set(report,'$.summary',?,'$.flowNode.output',json(?),'$.flowNode.decision','已手动导入') WHERE run=?").run(summary,text,gate.run)
+        }
         save.run(relay.id,gate.path,gate.run,JSON.stringify(value))
       }
       workflows.resume(project.id,relay.id)
@@ -195,8 +208,10 @@ export function createFlowRunner({db,workflows,transact,updated,executionProject
         const prior=read.get(id,ctx.key)
         const gate=prior?.value?JSON.parse(prior.value):
           record(relay,{...ctx,step:{...ctx.step,task:prompt}},{output:last,pending:true},'paused')
-        pending.push({stage:ctx.stage,attempt:0,gate:{run:gate.run,path:ctx.key,prompt},blocked:{code:'approval',message:'等待人工审批'}})
-        throw new FlowPause('等待人工审批')
+        const image=ctx.step.op==='image'
+        const message=image?'等待导入图片':'等待人工审批'
+        pending.push({stage:ctx.stage,attempt:0,gate:{run:gate.run,path:ctx.key,prompt,...(image&&{image:true})},blocked:{code:'approval',message}})
+        throw new FlowPause(message)
       },
       data(ctx,value,bind) {
         check()
@@ -258,5 +273,5 @@ export function createFlowRunner({db,workflows,transact,updated,executionProject
     if(run.testFailure) workflows.recordTestFailure(run.id,run.testFailure)
     if(run.status==='done'||run.testFailure) save.run(relay.id,ctx.key,run.id,JSON.stringify(receipt(run)))
   }
-  return {start,preview,decide,link,finish,running,documentsCurrent}
+  return {start,preview,decide,link,finish,running,documentsCurrent,image:(project,id)=>getImage.get(project,id)}
 }

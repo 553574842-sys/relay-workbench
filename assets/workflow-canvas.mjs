@@ -363,7 +363,7 @@ function testPanel(node,record) {
 }
 
 const dataNames={http:'HTTP 取数',sqlite:'SQLite 查询',knowledge:'查询知识库',report:'生成报告',webhook:'投递报告',plugin:'调用插件'}
-const operations={...dataNames,value:'设置变量',condition:'条件判断',repeat:'循环',batch:'批量处理',parallel:'并行汇总',child:'子工作流',approval:'人工审批'}
+const operations={...dataNames,value:'设置变量',condition:'条件判断',repeat:'循环',batch:'批量处理',parallel:'并行汇总',child:'子工作流',approval:'人工审批',image:'Midjourney 图片导入'}
 const newLogic=(op,options={})=>({
   agent:'flow',mode:'review',op,task:operations[op],fail:null,
   ...({
@@ -372,7 +372,7 @@ const newLogic=(op,options={})=>({
     value:{value:'{{last}}'},condition:{left:'{{last}}',operator:'notempty',right:'',fail:'end'},
     batch:{value:'{{last}}',expression:'{{item}}',concurrency:1},
     repeat:{value:'{{last}}',expression:'{{item}}',until:'',operator:'eq',right:'',count:3},
-    approval:{prompt:'请核对上一步结果'},parallel:{value:'{{last}}',children:[0,0]},child:{value:'{{last}}'},
+    image:{prompt:''},approval:{prompt:'请核对上一步结果'},parallel:{value:'{{last}}',children:[0,0]},child:{value:'{{last}}'},
   }[op]),...options,
 })
 function sampleFlow() {
@@ -446,6 +446,9 @@ function fieldPanel(node) {
         field('query','检索词 · 支持变量')
         inspector.append(elem('small','从本项目「定时报告 → 项目知识库」查找，返回最多六条原文片段和资料编号。'))
       }
+    } else if(op==='image') {
+      field('prompt','图片提示词 · 支持变量','multi')
+      inspector.append(elem('small','运行时会暂停，复制提示词到 Midjourney，手动导入原图后继续。后续节点可用 {{last.run}}、{{last.width}}、{{last.height}} 和 {{last.sha256}}，不会自动发送图片。'))
     } else if(op==='approval') {
       field('prompt','审批说明','multi')
       inspector.append(elem('small','运行到此处会等待你的决定。拒绝后终止流程。'))
@@ -633,7 +636,7 @@ function runNodeStatus(id) {
   }
   const stage = graph.nodes.findIndex(node => node.id === id)
   const paused = pausedAt(stage)
-  if (paused) return [(paused.gate?'待审批':'已暂停') + (paused.stopped ? ' · #' + paused.stopped : ''), 'run-waiting']
+  if (paused) return [(paused.gate?.image?'待导入图片':paused.gate?'待审批':'已暂停') + (paused.stopped ? ' · #' + paused.stopped : ''), 'run-waiting']
   const run = runView.round.runs.findLast(item => item.stage === stage)
   if (!run) return ['本轮未执行', '']
   const label = run.tests === 'passed' ? '完整测试通过' : run.tests === 'failed' ? '测试失败' : runStatuses[run.status]
@@ -673,6 +676,8 @@ function drawRunInspector() {
       detail.append(elem('strong',flow.label+(flow.bind?' · '+flow.bind:'')),elem('p',flow.key,'muted'))
       if(flow.decision) detail.append(elem('p',flow.decision))
       if(flow.iterations) detail.append(elem('p','循环 '+flow.iterations+' 次'))
+      if(flow.op==='image'&&flow.output)detail.append(session.imageEvidence(record.id,flow.output))
+      if(flow.op==='image'&&flow.output==null)return
       if(flow.output!==undefined) {
         detail.append(elem('strong',flow.op==='approval'?'审批输入':'输出'),elem('pre',JSON.stringify(flow.output,null,2)))
         return

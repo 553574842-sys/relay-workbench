@@ -818,3 +818,64 @@ test('knowledge changes stop pending delivery and prevent export of superseded r
     assert.doesNotMatch(await denied.text(),/new evidence/)
   }finally{await manage('revoke',{publication:published.publication})}
 })
+
+test('manual image gates bind original bytes to one project and receipt, never to plain approvals',async()=>{
+  const dir=join(root,'image-tasks')
+  mkdirSync(dir)
+  const {id:owner}=await api('projects',{cwd:dir})
+  const logo=readFileSync(new URL('./assets/relay-logo.png',import.meta.url))
+  const hash=createHash('sha256').update(logo).digest('hex')
+  const details=async batch=>{
+    for(let i=0;i<100;i++) {
+      const row=await api('relay/rounds?project='+owner+'&id='+batch)
+      if(row.status!=='running')return row
+      await delay(40)
+    }
+    throw Error('Flow timeout')
+  }
+  const upload=(row,body=logo,p=owner,token=row.resume.token,origin=url)=>
+    fetch(url+'/api/flow/image?project='+p+'&id='+row.id,{method:'POST',body,headers:{'x-workbench':'1',origin,'x-flow-token':token}})
+  const download=(p,run)=>fetch(url+'/api/flow/image?project='+p+'&run='+run)
+  const decide=(row,accept)=>api('flow/decision',{project:owner,id:row.id,token:row.resume.token,accept})
+  await assert.rejects(api('flow/image-task',{project:owner,prompt:'   '}),/提示词/)
+  const chat=await details((await api('flow/image-task',{project:owner,prompt:'原样 {{not.a.variable}}'})).batch)
+  assert.equal(chat.resume.gate.prompt,'原样 {{not.a.variable}}')
+  assert.equal(chat.resume.gate.image,true)
+  await assert.rejects(decide(chat,true),/图片/)
+  await decide(chat,false)
+  assert.equal((await details(chat.id)).status,'rejected')
+  assert.equal((await upload(chat)).ok,false)
+  assert.equal((await download(owner,chat.resume.gate.run)).status,404)
+  const steps=[{op:'approval',prompt:'确认继续'},{op:'image',prompt:'画一张 {{input.name}}',bind:'照片'},{op:'value',value:'{{照片.output.sha256}}'}]
+  const canvas={entry:'s0',start:{x:20,y:40},end:{x:1250,y:40},inputs:{name:'风景照'},
+    nodes:steps.map((n,i)=>({...n,id:'s'+i,pass:i===2?'end':'s'+(i+1),agent:'flow',fail:null,mode:'review',x:240+320*i,y:50}))}
+  const [template]=await api('workflows',{project:owner,action:'save',name:'图片接力',human:false,isolated:false,canvas})
+  const {batch}=await api('workflows',{project:owner,action:'run',id:template.id})
+  const approval=await details(batch)
+  assert.equal((await upload(approval)).ok,false)
+  await decide(approval,true)
+  const gate=await details(batch)
+  const run=gate.resume.gate.run
+  assert.equal(gate.resume.gate.prompt,'画一张 风景照')
+  assert.equal((await upload(gate,logo,owner,gate.resume.token,'https://example.invalid')).status,403)
+  assert.equal((await upload(gate,logo,project)).ok,false)
+  assert.equal((await upload(gate,logo,owner,approval.resume.token)).ok,false)
+  for(const bad of [Buffer.from('<svg onload="javascript:alert(1)"></svg>'),logo.subarray(0,logo.length-2),Buffer.concat([logo,Buffer.from('extra')])]) {
+    assert.equal((await upload(gate,bad)).ok,false)
+  }
+  assert.equal((await details(batch)).resume.token,gate.resume.token)
+  assert.equal((await download(owner,run)).status,404)
+  assert.equal((await upload(gate)).ok,true)
+  const done=await details(batch)
+  assert.equal(done.status,'done')
+  const [,image,next]=done.rounds[0].runs
+  assert.equal(image.flowNode.output.sha256,hash)
+  assert.equal(image.flowNode.output.run,run)
+  assert.equal(next.flowNode.output,hash)
+  assert.equal((await upload(gate)).ok,false)
+  assert.equal((await download(project,run)).status,404)
+  const response=await download(owner,run)
+  assert.equal(response.headers.get('content-type'),'image/png')
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()),logo)
+  assert.ok(!JSON.stringify(done).includes(logo.toString('base64')))
+})

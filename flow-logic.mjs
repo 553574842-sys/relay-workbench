@@ -1,7 +1,7 @@
 // A small data language. Paths are own properties only. Bound values are never
 // evaluated as code or recursively expanded as another template.
 import {dataNames,sendsData,normalizeData} from './flow-data.mjs'
-export const operations={...dataNames,value:'设置变量',condition:'条件判断',repeat:'循环',batch:'批量处理',parallel:'并行汇总',child:'子工作流',approval:'人工审批'}
+export const operations={...dataNames,value:'设置变量',condition:'条件判断',repeat:'循环',batch:'批量处理',parallel:'并行汇总',child:'子工作流',approval:'人工审批',image:'Midjourney 图片导入'}
 const operators=['eq','ne','gt','gte','lt','lte','contains','empty','notempty']
 const reserved=new Set(['prototype','constructor','__proto__','input','last','item','index','prior','result'])
 const ref=/^[\p{L}_][\p{L}\p{N}_-]{0,47}$/u
@@ -42,7 +42,10 @@ export function normalizeLogic(n) {
   check(typeof op==='string' && Object.hasOwn(operations,op) && n.mode==='review','流程节点类型或权限无效。')
   const out={agent:'flow',mode:'review',op,task:operations[op]}
   if(Object.hasOwn(dataNames,op)) return {...out,...normalizeData(n)}
-  if(op==='approval') {
+  if(op==='image') {
+    out.prompt=field(n.prompt)
+    check(out.prompt.trim(),'请填写图片提示词。')
+  } else if(op==='approval') {
     out.prompt=field(n.prompt,800)
     check(out.prompt.trim(),'请填写要人工核对的内容。')
   } else if(op==='condition') {
@@ -230,6 +233,11 @@ export async function executeProgram(program,hooks) {
           return limited(()=>hooks.invoke(ctx,{...step,task},history))
         }
         const op=step.op
+        if(op==='image') {
+          const prompt=interpolate(step.prompt,scope,false)
+          check(prompt.trim()&&prompt.length<=4000,'图片提示词需要 1 到 4000 字。')
+          return hooks.gate(ctx,prompt,null)
+        }
         if(op==='approval') return hooks.gate(ctx,interpolate(step.prompt,scope,false),scope.last)
         if(op==='condition') return {output:condition(step.left,step.operator,step.right,scope)}
         if(Object.hasOwn(dataNames,op)) {
