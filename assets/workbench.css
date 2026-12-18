@@ -387,9 +387,62 @@ dialog #folder { margin-top: 8px; }
 .center-task[data-state=paused] .center-task-link span::before { background:transparent; outline:1px solid currentColor; }
 .center-task:is([data-state=waiting],[data-state=paused]) .center-task-link { color: var(--pending); }
 .center-task[data-state=failed] .center-task-link { color: var(--danger); }
-#agent-dialog { width: min(740px, calc(100% - 28px)); max-height: 85dvh; }
-.settings-tabs { gap: 4px; margin-bottom: 14px; padding-bottom: 6px; border-bottom: var(--hairline) solid var(--line); }
+#agent-dialog {
+  width: min(928px, calc(100% - 28px)); height: min(714px, 90dvh); padding: 0;
+  grid-template: auto minmax(0, 1fr) / 208px minmax(0, 1fr);
+  overflow: hidden;
+}
+#agent-dialog[open] { display: grid; }
+#agent-dialog > .section-bar {
+  grid-column: 1 / -1; padding: 13px 18px 13px 24px; margin: 0; border-bottom: var(--hairline) solid var(--line);
+}
+#agent-dialog > .section-bar .actions { min-width: 0; flex-wrap: nowrap; }
+#settings-scope { max-width: min(290px, 40vw); font-size: var(--aux-size); }
+.settings-rail { background: var(--chrome); padding: 18px 12px; overflow: auto; }
+#settings-search { width: 100%; margin: 0 0 14px; padding: 7px 10px; font-size: var(--aux-size);
+  border: var(--hairline) solid var(--line); border-radius: var(--radius-md); background: var(--surface); color: var(--ink); }
+.settings-tabs { display: grid; gap: 3px; }
+.settings-tabs button { padding: 8px 12px; text-align: left; white-space: nowrap; }
 .settings-tabs button[aria-pressed=true] { background: var(--soft); font-weight: 650; }
+.settings-content { padding: 22px 28px; min-width: 0; overflow: auto; overflow-wrap: anywhere; }
+.settings-content.loading > :is(form,section) { visibility: hidden; }
+#settings-heading { font-size: var(--title-size); font-weight: 600; }
+#settings-origin, .settings-note, .model-panel .muted { font-size: var(--aux-size); margin-block: 5px 18px; }
+#settings-load:not(:empty) { padding-block: 10px; }
+#settings-system details { padding: 14px 0; border-bottom: var(--hairline) solid var(--line); margin: 0; }
+#settings-system summary { color: var(--ink); }
+#build-version { margin-top: 12px; }
+.scope-row { display: flex; align-items: center; gap: 12px; border-bottom: var(--hairline) solid var(--line); }
+.scope-row .preference-row { border: 0; flex: 1; min-width: 0; }
+.scope-row .preference-row span { flex: 1 1 130px; }
+.origin-button { color: var(--muted); min-width: 86px; font-size: var(--aux-size); padding-inline: 6px; }
+.origin-button:disabled { opacity: 1; cursor: default; }
+.origin-button:enabled { background: var(--soft); color: var(--ink); }
+#settings-permissions h4 { margin: 22px 0 6px; }
+#settings-project-kit { margin-top: 12px; }
+.model-panel { padding-block: 6px; }
+.model-panel input:not([type=checkbox]) { width: 100%; }
+.model-panel .actions { font-size: var(--aux-size); }
+.model-panel .actions label { margin-right: auto; }
+#settings-agents .agent-settings-grid { grid-template-columns: minmax(0, 155px) minmax(0, 1fr); }
+#type-source { display: block; margin-block: 9px; }
+@media(max-width:900px) {
+  #agent-dialog { grid-template-columns: 172px minmax(0, 1fr); }
+  .settings-content .type-settings { grid-template-columns: minmax(0,1fr); }
+  #settings-agents .agent-settings-grid { grid-template-columns: minmax(0,1fr); }
+}
+@media(max-width:720px) {
+  #agent-dialog { grid-template: auto auto minmax(0,1fr) / minmax(0,1fr); }
+  #agent-dialog > .section-bar { padding: 10px 12px; }
+  .settings-rail { padding: 9px 12px 0; }
+  #settings-search { margin-bottom: 6px; }
+  .settings-tabs { display: flex; overflow-x: auto; padding-bottom: 7px; }
+  .settings-tabs button { padding: 4px 9px; }
+  .settings-content { padding: 14px; }
+  .scope-row { gap: 4px; }
+  .scope-row select { width: 100%; }
+  .scope-row .preference-row { gap: 4px; }
+}
 .preference-row {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
   flex-wrap: wrap; padding: 10px 0; border-bottom: var(--hairline) solid var(--line);

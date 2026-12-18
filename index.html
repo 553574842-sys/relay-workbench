@@ -663,6 +663,7 @@
   <div class="section-bar">
     <h2 id="agent-dialog-title">设置</h2>
     <div class="actions">
+      <select id="settings-scope" aria-label="配置范围"></select>
       <details id="agent-more" hidden>
         <summary class="icon-button" aria-label="更多 Agent 操作" title="更多 Agent 操作">⋯</summary>
         <div class="agent-more-actions">
@@ -673,12 +674,46 @@
       <button id="close-agent-setup" class="icon-button" type="button" aria-label="关闭" autofocus>×</button>
     </div>
   </div>
-  <nav class="actions settings-tabs" aria-label="设置分类">
-    <button id="settings-tab-general" data-settings-tab="general" aria-controls="settings-general" aria-pressed="true" type="button">通用</button>
-    <button id="settings-tab-agents" data-settings-tab="agents" aria-controls="settings-agents" aria-pressed="false" type="button">Agent 与连接</button>
-    <button id="settings-tab-execution" data-settings-tab="execution" aria-controls="settings-execution" aria-pressed="false" type="button">执行与接力</button>
-  </nav>
+  <aside class="settings-rail">
+    <input id="settings-search" type="search" placeholder="搜索设置" aria-label="搜索设置">
+    <nav class="settings-tabs" aria-label="设置分类">
+      <button id="settings-tab-general" data-settings-tab="general" data-keywords="发送快捷键 下一步建议 新任务 预选 Agent 任务预设" aria-controls="settings-general" aria-pressed="true" type="button">通用</button>
+      <button id="settings-tab-appearance" data-settings-tab="appearance" data-keywords="字体 界面 对话 代码 排版预设 字号 Codex Claude DSH" aria-controls="settings-appearance" aria-pressed="false" type="button">外观</button>
+      <button id="settings-tab-agents" data-settings-tab="agents" data-keywords="连接 安装 版本 路由 模型 ID 上下文容量 验证 启动路径 Codex Claude Antigravity DSH DeepSeek Grok Bot" aria-controls="settings-agents" aria-pressed="false" type="button">Agent 与模型</button>
+      <button id="settings-tab-permissions" data-settings-tab="permissions" data-keywords="只读 允许修改 停用 默认权限 Codex Claude Antigravity DSH DeepSeek Grok Bot" aria-controls="settings-permissions" aria-pressed="false" type="button">权限与安全</button>
+      <button id="settings-tab-execution" data-settings-tab="execution" data-keywords="并发 并行 上限 超时 返工 重试 折叠 步骤" aria-controls="settings-execution" aria-pressed="false" type="button">执行与接力</button>
+      <button id="settings-tab-tools" data-settings-tab="tools" data-keywords="工具 技能 终端 回滚 缩放 浏览器" aria-controls="settings-tools" aria-pressed="false" type="button">终端与工具</button>
+      <button id="settings-tab-system" data-settings-tab="system" data-keywords="更新 回退 版本 手机跟进 清理 工作区占用 个人偏好 语言" aria-controls="settings-system" aria-pressed="false" type="button">数据与系统</button>
+    </nav>
+  </aside>
+  <div class="settings-content">
+    <h3 id="settings-heading">通用</h3>
+    <p class="muted" id="settings-origin"></p>
+    <p id="settings-load" role="status"></p>
   <form id="settings-general" aria-labelledby="settings-tab-general">
+    <label class="preference-row" for="pref-sendKey">
+      <span>发送快捷键<small>Shift+Enter 换行。</small></span>
+      <select id="pref-sendKey"><option value="ctrl">Ctrl+Enter</option><option value="enter">Enter</option></select>
+    </label>
+    <label class="preference-row" for="pref-suggestions">
+      <span>下一步建议<small>关闭后停止生成新建议。</small></span>
+      <select id="pref-suggestions"><option value="true">开启</option><option value="false">关闭</option></select>
+    </label>
+    <label class="preference-row" for="pref-presetAgent">
+      <span>预选 Agent<small>点击「新任务」时填入空白输入框，保留已有草稿。</small></span>
+      <select id="pref-presetAgent"><option value="">手动选择</option><option value="Codex">Codex</option><option value="Claude">Claude</option><option value="DSH">DSH</option><option value="Antigravity">Antigravity</option><option value="GrokBot">GrokBot</option></select>
+    </label>
+    <label class="preference-row" for="pref-presetTask">
+      <span>任务预设<small>发送前可编辑。使用预设时默认只读。</small></span>
+      <select id="pref-presetTask"><option value="">留空</option><option value="plan">制定计划</option><option value="review">审查改动</option><option value="test">验证测试</option></select>
+    </label>
+    <div class="actions settings-actions">
+      <button class="primary" type="submit">保存</button>
+      <button type="button" data-reset>恢复默认</button>
+      <small role="status"></small>
+    </div>
+  </form>
+  <form id="settings-appearance" aria-labelledby="settings-tab-appearance" hidden>
     <div class="type-settings">
       <div class="type-controls">
         <label for="type-preset">排版预设</label>
@@ -705,29 +740,77 @@
         <code>const 总数 = 12</code>
       </div>
     </div>
-    <label class="preference-row" for="pref-sendKey">
-      <span>发送快捷键<small>Shift+Enter 换行。</small></span>
-      <select id="pref-sendKey"><option value="ctrl">Ctrl+Enter</option><option value="enter">Enter</option></select>
+    <div class="actions settings-actions">
+      <button class="primary" type="submit">保存</button>
+      <button type="button" data-reset>恢复默认</button>
+      <small role="status"></small>
+    </div>
+  </form>
+  <section id="settings-agents" aria-labelledby="settings-tab-agents" hidden>
+    <p id="agent-status" role="status"></p>
+    <div class="agent-settings-grid">
+      <ul id="agent-results" aria-label="Agent 列表"></ul>
+      <section id="agent-detail" aria-labelledby="agent-detail-title" tabindex="-1" hidden></section>
+    </div>
+  </section>
+  <form id="settings-permissions" aria-labelledby="settings-tab-permissions" hidden>
+    <label class="preference-row" for="settings-default-mode">
+      <span>新任务默认权限<small>发送前还可以单独调整。</small></span>
+      <select id="settings-default-mode"><option value="review">只读审查</option><option value="write">允许修改</option></select>
     </label>
-    <label class="preference-row" for="pref-suggestions">
-      <span>下一步建议<small>关闭后停止生成新建议。</small></span>
-      <select id="pref-suggestions"><option value="true">开启</option><option value="false">关闭</option></select>
+    <h4>各 Agent 的权限上限</h4>
+    <label class="preference-row" for="pref-access_codex">
+      <span>Codex</span>
+      <select id="pref-access_codex"><option value="task">按任务权限</option><option value="review">仅限只读</option><option value="off">停用</option></select>
+    </label>
+    <label class="preference-row" for="pref-access_claude">
+      <span>Claude Code</span>
+      <select id="pref-access_claude"><option value="task">按任务权限</option><option value="review">仅限只读</option><option value="off">停用</option></select>
+    </label>
+    <label class="preference-row" for="pref-access_dsh">
+      <span>DeepSeek Harness</span>
+      <select id="pref-access_dsh"><option value="task">按任务权限</option><option value="review">仅限只读</option><option value="off">停用</option></select>
+    </label>
+    <label class="preference-row" for="pref-access_antigravity">
+      <span>Antigravity</span>
+      <select id="pref-access_antigravity"><option value="task">按任务权限</option><option value="review">仅限只读</option><option value="off">停用</option></select>
+    </label>
+    <label class="preference-row" for="pref-access_grokbot">
+      <span>Grok Bot</span>
+      <select id="pref-access_grokbot"><option value="task">按任务权限</option><option value="off">停用</option></select>
+    </label>
+    <small>限制工作台派发的任务，不改变外部程序的系统权限。Grok Bot 仅支持只读交接。</small>
+    <div class="actions settings-actions">
+      <button class="primary" type="submit">保存</button>
+      <button type="button" data-reset>恢复默认</button>
+      <small role="status"></small>
+    </div>
+  </form>
+  <form id="settings-execution" aria-labelledby="settings-tab-execution" hidden>
+    <label class="preference-row" for="settings-rework-limit">
+      <span>自动返工次数<small>适用于新建的自动接力。已发起的接力沿用原次数。</small></span>
+      <select id="settings-rework-limit"><option value="0">关闭</option><option value="1">1 次</option><option value="2">2 次</option></select>
+    </label>
+    <label class="preference-row" for="pref-stepTimeout">
+      <span>单步超时<small>适用于新任务和新接力，排队时间不计入。</small></span>
+      <select id="pref-stepTimeout"><option value="0">不限</option><option value="1">1 分钟</option><option value="5">5 分钟</option><option value="10">10 分钟</option><option value="15">15 分钟</option><option value="30">30 分钟</option><option value="60">60 分钟</option></select>
+    </label>
+    <label class="preference-row" for="pref-parallelLimit">
+      <span>并发步骤上限<small>全局限制所有项目同时执行的步骤数，项目可进一步收紧。</small></span>
+      <select id="pref-parallelLimit"><option value="0">不限</option><option value="1">1 个</option><option value="2">2 个</option><option value="3">3 个</option><option value="4">4 个</option><option value="6">6 个</option><option value="8">8 个</option></select>
     </label>
     <label class="preference-row" for="settings-collapse-steps">
       <span>已结束接力的步骤<small>运行中、暂停和等你确认的接力仍会展开。</small></span>
       <select id="settings-collapse-steps"><option value="false">默认展开</option><option value="true">默认收起</option></select>
     </label>
-    <details><summary>新任务预设</summary>
-    <label class="preference-row" for="pref-presetAgent">
-      <span>预选 Agent<small>点击「新任务」时填入空白输入框，保留已有草稿。</small></span>
-      <select id="pref-presetAgent"><option value="">手动选择</option><option value="Codex">Codex</option><option value="Claude">Claude</option><option value="DSH">DSH</option><option value="Antigravity">Antigravity</option><option value="GrokBot">GrokBot</option></select>
-    </label>
-    <label class="preference-row" for="pref-presetTask">
-      <span>任务预设<small>发送前可编辑。使用预设时默认只读。</small></span>
-      <select id="pref-presetTask"><option value="">留空</option><option value="plan">制定计划</option><option value="review">审查改动</option><option value="test">验证测试</option></select>
-    </label>
-    </details>
-    <details><summary>终端与浏览器</summary>
+    <p class="settings-note muted">独立工作区的改动仍需你确认应用。运行中和暂停的接力保留原返工与超时规则。</p>
+    <div class="actions settings-actions">
+      <button class="primary" type="submit">保存</button>
+      <button type="button" data-reset>恢复默认</button>
+      <small role="status"></small>
+    </div>
+  </form>
+  <form id="settings-tools" aria-labelledby="settings-tab-tools" hidden>
     <label class="preference-row" for="pref-terminalSize">
       <span>终端字号</span>
       <select id="pref-terminalSize"><option value="12">12 px</option><option value="13">13 px</option><option value="14">14 px</option><option value="16">16 px</option><option value="18">18 px</option></select>
@@ -740,8 +823,14 @@
       <span>浏览器预览缩放</span>
       <select id="pref-previewZoom"><option value="80">80%</option><option value="90">90%</option><option value="100">100%</option><option value="110">110%</option><option value="125">125%</option><option value="150">150%</option></select>
     </label>
-    </details>
-    <div class="actions settings-actions"><button class="secondary" type="submit">保存</button><small role="status"></small></div>
+    <button type="button" class="secondary" id="settings-project-kit">当前项目的技能与工具</button>
+    <div class="actions settings-actions">
+      <button class="primary" type="submit">保存</button>
+      <button type="button" data-reset>恢复默认</button>
+      <small role="status"></small>
+    </div>
+  </form>
+  <section id="settings-system" aria-labelledby="settings-tab-system" hidden>
     <details id="personal">
       <summary>跨项目个人偏好</summary>
       <p class="muted">只共享你选中的表达习惯。清空并确认后，后续派活将停止带入。项目内容、账号和权限保持独立。</p>
@@ -768,26 +857,8 @@
       <p class="muted">逐项核对后才能清理。待确认、失败、暂停和未归档的目录会保留。文件大小为逻辑值。</p>
       <p id="space-feedback" aria-live="polite"></p><div id="space-items"></div>
     </details>
-  </form>
-  <section id="settings-agents" aria-labelledby="settings-tab-agents" hidden>
-    <button type="button" class="secondary" id="settings-project-kit">当前项目的技能与工具</button>
-    <p id="agent-status" role="status"></p>
-    <div class="agent-settings-grid">
-      <ul id="agent-results" aria-label="Agent 列表"></ul>
-      <section id="agent-detail" aria-labelledby="agent-detail-title" tabindex="-1" hidden></section>
-    </div>
   </section>
-  <form id="settings-execution" aria-labelledby="settings-tab-execution" hidden>
-    <label class="preference-row" for="settings-default-mode">
-      <span>新任务默认权限<small>发送前还可以单独调整。</small></span>
-      <select id="settings-default-mode"><option value="review">只读审查</option><option value="write">允许修改</option></select>
-    </label>
-    <label class="preference-row" for="settings-rework-limit">
-      <span>自动返工次数<small>适用于新建的自动接力。已发起的接力沿用原次数。</small></span>
-      <select id="settings-rework-limit"><option value="0">关闭</option><option value="1">1 次</option><option value="2">2 次</option></select>
-    </label>
-    <div class="actions settings-actions"><button class="secondary" type="submit">保存</button><small role="status"></small></div>
-  </form>
+  </div>
 </dialog>
 <script src="/assets/markdown-it.min.js"></script>
 <script>
@@ -810,11 +881,11 @@
   const typographyReady = import('/assets/typography.mjs').then(module => {
     Object.assign(preferenceDefaults, module.typePresets.relay)
     applyTypography = module.applyTypography
-    refreshTypePreview = module.setupTypography(get('settings-general'))
+    refreshTypePreview = module.setupTypography(get('settings-appearance'))
   })
   const preferenceEvents = window.BroadcastChannel ? new BroadcastChannel('relay-settings') : null
   let workbenchSettings = { defaultMode: 'review', collapseSteps: false, reworkLimit: 2, ...preferenceDefaults }
-  let settingsRead, settingsSaving = false, composerModeChosen = false
+  let settingsRead = 0, composerModeChosen = false, settingsPanel
   let editingWorkflow, runDetailEdits, runDetailId
   let gitReviewView
   let recordsView, workflowView
@@ -822,7 +893,7 @@
   const projectViews = new Map()
   const projectTasks = get('project-tasks')
   const recordTabs = [...get('project-records').querySelectorAll('[data-records-tab]')]
-  const settingsTabs = [...get('agent-dialog').querySelectorAll('[data-settings-tab]')]
+  const panelModule = import('/assets/settings-panel.mjs')
   const runElements = new Map()
   const relayElements = new Map()
   const handoffFields = ['summary', 'files', 'verification', 'remaining']
@@ -1300,6 +1371,16 @@
     resetDelegation(true)
     project = item
     current = null
+    agentRows=[]
+    get('message').disabled=true
+    get('send').disabled=true
+    try { await readWorkbenchSettings() }
+    catch (error) {
+      if (project===item) { get('status').textContent='读取项目设置失败。'+error.message; project=null }
+      return
+    }
+    if (project!==item) return
+    void readAgentSettings().catch(()=>{})
     newTaskOpen = false
     renderProjectTasks([])
     renderTaskStart()
@@ -1615,7 +1696,7 @@
           if (version.selectable && !version.current) {
             const choose = button('使用此版本', async () => {
               choose.disabled = true
-              try { renderAgentSetup(await api('agents/launcher', { agent: agent.agent, file: version.file, version: version.version })) }
+              try { await api('agents/launcher', { agent: agent.agent, file: version.file, version: version.version });await readAgentSettings() }
               catch (error) { get('agent-status').textContent = error.message }
               finally { choose.disabled = false }
             }, 'secondary')
@@ -1808,25 +1889,32 @@
       if (value) info.append(element('dt', name, 'muted'), element('dd', value))
     }
     advanced.append(info)
+    const scope=activeAgentScope()
+    const modelPanel=element('div',null,'model-panel')
     if(agent.modelPreference){
+      const pin=agent.modelPreference
+      const source=pin.scope==='project'?'当前项目':pin.scope==='global'?'全局默认':'原连接'
+      modelPanel.append(element('small','生效模型 · '+model+'（'+source+'）'))
       const input=element('input')
       input.id='agent-model-id'
       input.value=agent.modelPreference.value
       input.maxLength=120
       input.autocomplete='off'
-      input.placeholder='留空沿用原配置'
+      input.placeholder=scope?'留空沿用全局设置':'留空沿用原配置'
       const row=element('label','指定模型 ID','agent-setting-row')
       row.append(input)
       const check=element('input')
       check.type='checkbox'
       check.id='agent-model-confirm'
       const label=element('label')
-      label.append(check,' 确认对所有项目使用此设置')
+      label.append(check,scope?' 仅应用于当前项目':' 应用于未单独设置的项目')
       const save=button('保存模型',async()=>{
         if(!check.checked)return
         save.disabled=true
         try {
-          const rows=await api('agents/model',{agent:agent.agent,version:agent.modelPreference.version,model:input.value.trim(),confirm:true})
+          const rows=await api('agents/model',{project:scope,agent:agent.agent,version:agent.modelPreference.version,model:input.value.trim(),confirm:true})
+          preferenceEvents?.postMessage('saved')
+          if(scope!==activeAgentScope())return
           renderAgentSetup(rows)
           get('agent-status').textContent='已保存。可手动验证当前连接。'
         } catch(error) {get('agent-status').textContent=error.message;save.disabled=false}
@@ -1837,11 +1925,18 @@
       input.oninput=()=>{check.checked=false;save.disabled=true}
       const hint=element('p','仅对当前路由生效。更换模型可能影响费用，已有接力需恢复原配置才能继续。保存不会发送请求。','muted')
       const actions=element('div',null,'actions')
-      actions.append(label,save)
-      advanced.append(row,hint,actions)
+      const reset=button(scope?'沿用全局':'恢复原配置',()=>{
+        input.value=''
+        input.placeholder=scope?'将沿用全局 · '+(pin.global||'原连接'):'将沿用原连接'
+        check.checked=false
+        save.disabled=true
+        input.focus()
+      })
+      actions.append(label,reset,save)
+      modelPanel.append(row,actions,hint)
     }
     const profile=agent.contextProfile
-    if(profile) {
+    if(profile && !scope) {
       const row=element('label','模型上下文容量（tokens）','agent-setting-row')
       const input=element('input')
       input.id='agent-context-capacity'
@@ -1871,7 +1966,7 @@
     if (summary !== explanation || (message && state !== 'failed')) advanced.append(element('p', message, 'output'))
     if (agent.status === 'unverified') advanced.append(element('p', '启动验证未通过', 'muted'))
     if (agent.previousSaved) advanced.append(element('p', '已保留上次配置', 'muted'))
-    if (agent.choices?.length && (agent.choices.length > 1 || !agent.choices.some(choice => choice.id === route.id))) {
+    if (!scope && agent.choices?.length && (agent.choices.length > 1 || !agent.choices.some(choice => choice.id === route.id))) {
       const routing = element('label', '更改连接配置', 'agent-setting-row')
       const select = element('select')
       select.id = 'agent-route-control'
@@ -1899,7 +1994,8 @@
     }
     if (state === 'missing') {
       if (agent.status === 'choose') overview.append(element('p', '找到多个工作台版本，请在「安装与版本」中选择。', 'muted'))
-      overview.append(button('安装与版本', () => {
+      overview.append(button(scope?'全局安装与版本':'安装与版本', () => {
+        if(scope)return settingsPanel.globalAgentDetails()
         advanced.open = true
         advancedTitle.focus()
       }, 'secondary'))
@@ -1911,8 +2007,9 @@
       if (needsCheck) overview.append(verify)
       else advanced.append(verify)
     }
-    advanced.append(agentVersions(agent))
-    detail.append(title, overview, advanced)
+    if(scope)advanced.append(button('在全局设置中管理路由、容量与版本',()=>settingsPanel.globalAgentDetails(),'secondary'))
+    else advanced.append(agentVersions(agent))
+    detail.append(title, overview, modelPanel, advanced)
   }
 
   function syncAgentCheckControls() {
@@ -1922,14 +2019,13 @@
     }
   }
 
-  function readAgentSettings() {
-    if (!agentRead) {
-      const previous = agentRows
-      agentRead = api('agents').then(rows => {
-        if (agentRows === previous) renderAgentSetup(rows)
-      }).finally(() => { agentRead = undefined })
-    }
-    return agentRead
+  function activeAgentScope() {
+    return get('agent-dialog').open ? Number(get('settings-scope').value)||null : project?.id??null
+  }
+  async function readAgentSettings() {
+    const scope=activeAgentScope(), request=agentRead={}
+    const rows=await api(scope?'agents?project='+scope:'agents')
+    if(agentRead===request && scope===activeAgentScope()) renderAgentSetup(rows)
   }
 
   async function scanAgents() {
@@ -1940,7 +2036,7 @@
     status.textContent = '正在查找本机 Agent…'
     try {
       const rows = await api('agents/scan', {})
-      renderAgentSetup(rows)
+      await readAgentSettings()
       status.textContent = `已配置 ${rows.filter(agent => agent.status === 'configured').length}/${rows.length} 个 Agent`
     } catch (error) {
       status.textContent = error.message
@@ -1951,10 +2047,14 @@
   }
 
   async function openAgentSetup(agent) {
-    const dialog = get('agent-dialog')
-    if (agent) selectedAgent = agent
-    openWorkbenchSettings('agents')
-    if (agentRows.length) renderAgentSetup(agentRows)
+    if(agent)selectedAgent=agent
+    await openWorkbenchSettings('agents')
+  }
+  async function loadAgentTab() {
+    const dialog=get('agent-dialog')
+    const agent=selectedAgent
+    get('agent-detail').replaceChildren()
+    get('agent-results').replaceChildren()
     const opening = agentDialogOpening = {}
     const status = get('agent-status')
     status.textContent = '正在读取 Agent 设置…'
@@ -1973,7 +2073,9 @@
     const status = get('agent-status')
     status.textContent = agent ? '正在验证 ' + labels[agent] + ' 的当前连接…' : '正在向各 Agent 发送最小连接验证请求…'
     try {
-      const rows = await api('agents/verify', agent ? { agent,project:project?.id } : {})
+      const scope=activeAgentScope()
+      const rows = await api('agents/verify', {agent,project:scope})
+      if(scope!==activeAgentScope())return
       renderAgentSetup(rows)
       if (!agent) status.textContent = `${rows.filter(row => row.connection.status === 'verified').length}/${rows.length} 个 Agent 连接验证通过`
       else if (get('agent-detail').dataset.agent === agent) status.textContent = ''
@@ -2079,36 +2181,23 @@
     if (suggestionsChanged) refreshSuggestion()
     if (!get('message').value.trim() && !handoff && !composerModeChosen) {
       get('mode').value = value.defaultMode
-      syncComposer()
     }
+    syncComposer()
     if (collapseChanged && current) {
       for (const relay of current.relays) if (relayElements.has(relay.id)) relayCard(relay)
     }
   }
 
-  function readWorkbenchSettings() {
-    if (!settingsRead) settingsRead = Promise.all([api('settings'), typographyReady])
-      .then(([value]) => applyWorkbenchSettings(value)).finally(() => { settingsRead = undefined })
-    return settingsRead
+  async function readWorkbenchSettings() {
+    const request=++settingsRead, owner=project?.id
+    const [view]=await Promise.all([api(owner?'settings?project='+owner:'settings?scope=global'),typographyReady])
+    if(request===settingsRead && owner===project?.id) applyWorkbenchSettings(view.values)
   }
-
-  preferenceEvents?.addEventListener('message',()=>{ void readWorkbenchSettings().catch(()=>{}) })
-  function showSettingsTab(tab) {
-    for (const control of settingsTabs) {
-      const selected = control.dataset.settingsTab === tab
-      control.setAttribute('aria-pressed', String(selected))
-      get(control.getAttribute('aria-controls')).hidden = !selected
-    }
-    get('agent-more').open = false
-    get('agent-more').hidden = tab !== 'agents'
-    get('settings-project-kit').hidden=!project
+  async function reloadPreferences() {
+    await readWorkbenchSettings()
+    await readAgentSettings()
   }
-
-  const settingsForms = [get('settings-general'), get('settings-execution')]
-  const settingsStatus = form => form.querySelector('[role=status]')
-  function lockSettingsForms(locked) {
-    for (const form of settingsForms) for (const control of form.elements) control.disabled = locked
-  }
+  preferenceEvents?.addEventListener('message',()=>{void reloadPreferences().catch(()=>{})})
   let personalVersion, personalRequest = 0
   function showPersonal(value) {
     personalVersion = value.revision
@@ -2337,63 +2426,32 @@
   releasePanel.ontoggle=()=>{if(releasePanel.open)renderRelease()}
   get('storage').ontoggle = () => { if (get('storage').open) void showStorage() }
   async function openWorkbenchSettings(tab = 'general') {
-    showSettingsTab(tab)
-    const dialog = get('agent-dialog')
-    if (dialog.open) return
-    dialog.showModal()
-    get('storage').open = false
-    get('personal').open = false
+    const dialog=get('agent-dialog')
+    if(dialog.open){settingsPanel?.show(tab);return}
+    await typographyReady
+    const {createSettingsPanel}=await panelModule
+    if(dialog.open)return
+    settingsPanel??=createSettingsPanel({
+      get,api,defaults:preferenceDefaults,preview:refreshTypePreview,
+      onSaved:async()=>{preferenceEvents?.postMessage('saved');await readWorkbenchSettings()},
+      onAgents:loadAgentTab,
+    })
+    get('storage').open=false
+    get('personal').open=false
     releasePanel.open=false
+    get('agent-detail').replaceChildren()
+    get('agent-results').replaceChildren()
+    dialog.showModal()
     api('instance').then(({bundle,sourceVersion}) => {
       get('build-version').textContent = '版本 ' + bundle.slice(0,12) + ' · 源码 ' + sourceVersion.slice(0,10) +
         (sourceVersion.endsWith('+local') ? ' + 本地改动' : '')
       get('build-version').title = bundle + ' / ' + sourceVersion
     }).catch(() => { get('build-version').textContent = '版本暂不可用' })
-    if (settingsSaving) return
-    lockSettingsForms(true)
-    for (const form of settingsForms) settingsStatus(form).textContent = ''
-    try {
-      await readWorkbenchSettings()
-      for (const key of Object.keys(preferenceDefaults)) get('pref-'+key).value = String(workbenchSettings[key])
-      refreshTypePreview()
-      get('settings-collapse-steps').value = String(workbenchSettings.collapseSteps)
-      get('settings-default-mode').value = workbenchSettings.defaultMode
-      get('settings-rework-limit').value = String(workbenchSettings.reworkLimit)
-    } catch (error) {
-      for (const form of settingsForms) settingsStatus(form).textContent = '读取设置失败。' + error.message
-      return
-    }
-    lockSettingsForms(false)
-  }
-
-  for (const control of settingsTabs) control.onclick = () => {
-    if (control.dataset.settingsTab === 'agents') void openAgentSetup()
-    else showSettingsTab(control.dataset.settingsTab)
-  }
-  for (const form of settingsForms) form.onsubmit = async event => {
-    event.preventDefault()
-    if (settingsSaving) return
-    settingsSaving = true
-    lockSettingsForms(true)
-    const status = settingsStatus(form)
-    status.textContent = '正在保存…'
-    const changes = form.id === 'settings-general'
-      ? { collapseSteps: get('settings-collapse-steps').value === 'true',
-          ...Object.fromEntries(Object.entries(preferenceDefaults).map(([key,original])=>{
-            const value = get('pref-'+key).value
-            return [key, typeof original === 'number' ? Number(value) : typeof original === 'boolean' ? value === 'true' : value]
-          })) }
-      : { defaultMode: get('settings-default-mode').value, reworkLimit: Number(get('settings-rework-limit').value) }
-    try {
-      applyWorkbenchSettings(await api('settings', changes))
-      preferenceEvents?.postMessage('saved')
-      status.textContent = '已保存'
-    } catch (error) { status.textContent = error.message }
-    finally { settingsSaving = false; lockSettingsForms(false) }
+    await settingsPanel.open(tab,project,project && projectName(project.cwd))
   }
 
   get('agent-setup').onclick = () => openWorkbenchSettings()
-  get('close-agent-setup').onclick = () => get('agent-dialog').close()
+  get('close-agent-setup').onclick = () => { if(!settingsPanel?.isSaving())get('agent-dialog').close() }
   const agentMore = get('agent-more')
   const closeAgentMore = () => {
     agentMore.open = false
@@ -2403,11 +2461,16 @@
     if (agentMore.open && !agentMore.contains(event.target)) agentMore.open = false
   }
   get('agent-dialog').oncancel = event => {
+    if(settingsPanel?.isSaving())return event.preventDefault()
     if (!agentMore.open) return
     event.preventDefault()
     closeAgentMore()
   }
-  get('agent-dialog').onclose = () => { agentMore.open = false }
+  get('agent-dialog').onclose = () => {
+    agentMore.open=false
+    agentDialogOpening=undefined
+    void readAgentSettings().catch(()=>{})
+  }
   get('rescan-agents').onclick = () => { closeAgentMore(); void scanAgents() }
   get('verify-agents').onclick = () => { closeAgentMore(); void verifyAgentConnections() }
   get('open-folder').onclick = openFolder
@@ -4967,7 +5030,7 @@
     const targets = [...new Set(get('message').value.split(/\s*(?:[-=]>|→|[，,；;。、\n]|然后|接着|再|最后)\s*(?=(?:让\s*)?@)/)
       .map(part => mentionedAgent(part.replace(/^\s*(?:先\s*)?让\s*/, ''))).filter(Boolean))]
     const issues = targets.flatMap(agent => {
-      const status = agentDispatchIssue(agentRows.find(entry => entry.agent === agent))
+      const status = workbenchSettings['access_'+agent]==='off' ? '当前项目已停用' : agentDispatchIssue(agentRows.find(entry => entry.agent === agent))
       return status ? [{ agent, text: labels[agent] + ' · ' + status }] : []
     })
     const text = issues.map(entry => entry.text).join('；')
@@ -4987,7 +5050,7 @@
       node.setAttribute('aria-pressed', String(target === node.dataset.agent.toLowerCase()))
     })
     const mode = get('mode')
-    const readOnly = target === 'grokbot' || target === 'midjourney'
+    const readOnly = target === 'grokbot' || target === 'midjourney' || ['off','review'].includes(workbenchSettings['access_'+target])
     mode.querySelector('option[value="write"]').disabled = readOnly
     if (readOnly) mode.value = 'review'
     mode.dataset.write = String(mode.value === 'write')

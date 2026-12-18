@@ -1,8 +1,17 @@
 import { maxReworks } from './relay.mjs'
 import { typeOptions } from './assets/typography.mjs'
 
+const access = Object.fromEntries(['codex','claude','dsh','antigravity','grokbot']
+  .map(id => ['access_'+id, id==='grokbot'?['task','off']:['task','review','off']]))
+export const executionDefaults = {
+  defaultMode:'review', collapseSteps:false, reworkLimit:maxReworks,
+  stepTimeout:0, parallelLimit:0,
+  ...Object.fromEntries(Object.keys(access).map(key=>[key,'task'])),
+}
+
 const options = new Map(Object.entries({
-  ...typeOptions, sendKey: ['ctrl','enter'], suggestions: [true,false],
+  ...typeOptions, ...access, stepTimeout:[0,1,5,10,15,30,60], parallelLimit:[0,1,2,3,4,6,8],
+  sendKey: ['ctrl','enter'], suggestions: [true,false],
   terminalSize: [12,13,14,16,18], terminalLines: [500,2000,5000,10000],
   previewZoom: [80,90,100,110,125,150],
   presetAgent: ['', 'Codex', 'Claude', 'DSH', 'Antigravity', 'GrokBot'],
@@ -19,6 +28,10 @@ export function createWorkbenchSettings(db) {
     );
     CREATE TABLE IF NOT EXISTS workbench_preferences (
       name TEXT PRIMARY KEY, value TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS project_preferences (
+      project INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, name TEXT NOT NULL, value TEXT NOT NULL,
+      PRIMARY KEY(project,name)
     );
     INSERT OR IGNORE INTO workbench_settings VALUES (1, 'review', 0, ${maxReworks});
   `)
@@ -60,5 +73,55 @@ export function createWorkbenchSettings(db) {
     return next
   }
 
-  return { read, save }
+  const overrides = db.prepare('SELECT name,value FROM project_preferences WHERE project=?')
+  const allowed = new Map([...options, ['defaultMode',['review','write']], ['collapseSteps',[false,true]],
+    ['reworkLimit',Array.from({length:maxReworks+1},(_,i)=>i)]])
+
+  function view(project) {
+    const base = { ...executionDefaults, ...read() }
+    const local = {}
+    if (project != null) for (const {name,value} of overrides.all(project)) {
+      const match = allowed.get(name)?.find(option=>JSON.stringify(option)===value)
+      if (match !== undefined) local[name] = match
+    }
+    return { project:project ?? null, base, local, values:{ ...base, ...local } }
+  }
+
+  function saveScoped(project,changes) {
+    if (project == null) return save(changes)
+    if (!Number.isSafeInteger(project) || project<1) throw Error('项目无效。')
+    const put = db.prepare('INSERT OR REPLACE INTO project_preferences(project,name,value) VALUES(?,?,?)')
+    const remove = db.prepare('DELETE FROM project_preferences WHERE project=? AND name=?')
+    if (!changes || typeof changes!=='object' || !Object.keys(changes).length) throw Error('请选择要保存的设置。')
+    const entries = Object.entries(changes)
+    for (const [key,value] of entries) {
+      if (!allowed.has(key) || (value!==null && !allowed.get(key).includes(value))) throw Error('项目设置无效。')
+    }
+    db.exec('SAVEPOINT project_settings')
+    try {
+      for (const [key,value] of entries) {
+        if (value===null) remove.run(project,key)
+        else put.run(project,key,JSON.stringify(value))
+      }
+      db.exec('RELEASE project_settings')
+    } catch (err) {
+      db.exec('ROLLBACK TO project_settings; RELEASE project_settings')
+      throw err
+    }
+  }
+
+  function policy(project) {
+    const {values,local} = view(project)
+    return { stepTimeout:values.stepTimeout, parallelLimit:local.parallelLimit ?? 0,
+      reworkLimit:values.reworkLimit }
+  }
+  function check(project,steps) {
+    const {values} = view(project)
+    for (const {agent,mode} of steps) {
+      const permission = values['access_'+agent]
+      if (permission==='off') throw Error(agent+' 在当前项目中已停用，请核对「权限与安全」。')
+      if (permission==='review' && mode==='write') throw Error(agent+' 在当前项目中仅可只读审查，已停止派活。')
+    }
+  }
+  return { read, save, view, saveScoped, policy, check }
 }

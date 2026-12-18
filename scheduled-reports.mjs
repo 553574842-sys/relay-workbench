@@ -340,7 +340,7 @@ export function createScheduledReports(db, { fetcher = fetch, generate, onChange
         if (config.agent === 'template') report = material
         else {
           if (!generate) throw Error('当前运行环境无法使用 Agent 生成报告。')
-          const generated = await generate(config, material)
+          const generated = await generate(config, material, row.project)
           checkSources()
           report = reportText(generated, 24000, 'Agent 报告')
           if (references.length) report += '\n\n## 资料来源\n' + references.map(row => '- [' + row.id + '] ' + row.title).join('\n')

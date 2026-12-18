@@ -30,6 +30,7 @@ import { providerHealth, reviewArbitration, reviewPosition } from './review-safe
 import {createUpdater,installedPackage} from './release-manager.mjs'
 import { createAgentResources } from './agent-resources.mjs'
 import { createWorkbenchSettings } from './workbench-settings.mjs'
+import { createExecutionSlots } from './execution-slots.mjs'
 import { createScheduledReports } from './scheduled-reports.mjs'
 import { predictSuggestion } from './suggestions.mjs'
 import { checkNativeRelease, discoverAgentLaunchers, inspectAgentVersions, createAgentInstaller, latestAgentPackage, launcherAvailable, loadAgentLaunchers, repairCodexLauncher, spawnAgent } from './agent-launchers.mjs'
@@ -115,6 +116,7 @@ db.exec(`
 if (!db.prepare("SELECT 1 FROM pragma_table_info('todos') WHERE name='pinned'").get())
   db.exec('ALTER TABLE todos ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0')
 const workbenchSettings = createWorkbenchSettings(db)
+const slots = createExecutionSlots(()=>workbenchSettings.read().parallelLimit)
 const contextBudgets = createContextBudgets(db)
 const personal = createPersonalPreferences(db)
 const memory = createProjectHistory(db)
@@ -140,13 +142,13 @@ const localConnection = { id:'local',label:'本机测试',revision:'suite-v1',se
 const health = providerHealth(db)
 const arbitration = reviewArbitration(db)
 const connections = { ...nativeConnections,
-  describe(agent,cwd) {
-    const view=nativeConnections.describe(agent,cwd)
-    const paused=health.block(agent,nativeConnections.resolve(agent,cwd).revision)
+  describe(agent,cwd,project) {
+    const view=nativeConnections.describe(agent,cwd,project)
+    const paused=health.block(agent,nativeConnections.resolve(agent,cwd,project).revision)
     if(paused) view.connection={...view.connection,...paused,status:'failed',paused:true}
     return view
   },
-  resolve: (agent,cwd) => agent==='localtest' ? localConnection : nativeConnections.resolve(agent,cwd),
+  resolve: (agent,cwd,project) => agent==='localtest' ? localConnection : nativeConnections.resolve(agent,cwd,project),
   ready: (agent,connection,cwd) => {
     const problem=health.block(agent,connection.revision)
     if(problem) throw new ConnectionError(problem.code,problem.message)
@@ -170,7 +172,7 @@ const externalTasks = externalTaskDiscovery(dataDir)
 const exactRecall = createExactRecall(db)
 const recoverableConnectionErrors = new Set(['provider_paused','monthly_quota', 'quota', 'rate', 'network', 'upstream'])
 const active = new Map()
-const flows=createFlowRunner({db,workflows,transact,updated,executionProject,connections,
+const flows=createFlowRunner({db,workflows,transact,updated,executionProject,connections,settings:workbenchSettings,
   makeWorkspace:cwd=>createGitWorkspace(cwd,gitWorkspaces),review:workspace=>captureGitReview(workspace,gitWorkspaces),
   constraints:projectConstraints,snapshot:id=>memory.snapshot(id).context,
   checkIdle,startStep,runDetail,stale:id=>projectMemory.staleRun(id),prepareRecall,
@@ -220,19 +222,19 @@ const handoffSeparator = new RegExp(
 )
 let invalidation
 
-function agentDetails(agent) {
-  const details = connections.describe(agent, connectionCheckDir)
+function agentDetails(agent,scope) {
+  const details = connections.describe(agent, scope?.cwd ?? connectionCheckDir, scope?.id)
   details.capabilities = capabilities[agent]
   details.installation = installer.status(agent)
   details.contextProfile = contextBudgets.profile(agent,details.route)
   return details
 }
 
-function savedAgents() {
+function savedAgents(scope) {
   const saved = new Map(readLaunchers.all().map(row => [row.agent, row]))
   return Object.entries(agents).map(([agent, { label }]) => {
     const row = saved.get(agent)
-    const details = agentDetails(agent)
+    const details = agentDetails(agent,scope)
     const probe = lastProbe.get(agent)
     const status = probe?.status ?? (row ? (details.launcher.available ? 'configured' : 'unverified') : 'unscanned')
     return { agent, label, file: probe?.file ?? row?.file, version: probe ? probe.version : row?.version,
@@ -274,13 +276,14 @@ function configureAgents() {
 function verifyAgent(agent, project) {
   if (!Object.hasOwn(agents, agent)) throw new Error('找不到这个 Agent。')
   if (agent === 'grokbot') return
-  if (checkingAgents.has(agent)) return checkingAgents.get(agent)
+  const key = agent+':'+(project?.id??'global')
+  if (checkingAgents.has(key)) return checkingAgents.get(key)
   const check = (async () => {
     mkdirSync(connectionCheckDir, { recursive: true })
-    const scoped=project && connections.resolve(agent,project.cwd)
-    const cwd=scoped && health.block(agent,scoped.revision) && scoped.revision!==connections.resolve(agent,connectionCheckDir).revision
-      ? project.cwd : connectionCheckDir
-    const route = connections.resolve(agent, cwd)
+    const scoped=project && connections.resolve(agent,project.cwd,project.id)
+    const isolated=connections.resolve(agent,connectionCheckDir,project?.id)
+    const cwd=scoped && !sameRelayRoute(scoped,isolated) ? project.cwd : connectionCheckDir
+    const route = cwd===connectionCheckDir ? isolated : scoped
     const signal = AbortSignal.timeout(65000)
     let error
     try {
@@ -299,15 +302,16 @@ function verifyAgent(agent, project) {
     health.record(agent,route.revision,{success:!error,probe:true,code:error&&connectionFailure(error,route).code})
     connections.finishCheck(agent, route, error)
     if (cwd!==connectionCheckDir && error) throw Error(connectionFailureText(connectionFailure(error,route)))
-  })().finally(() => checkingAgents.delete(agent))
-  checkingAgents.set(agent, check)
+  })().finally(() => checkingAgents.delete(key))
+  checkingAgents.set(key, check)
   return check
 }
 
-async function generateScheduledReport(config, material) {
+async function generateScheduledReport(config, material, project) {
+  workbenchSettings.check(project,[{agent:config.agent,mode:'review'}])
   const cwd = join(dataDir, 'report-agent')
   mkdirSync(cwd, { recursive: true })
-  const connection = connections.resolve(config.agent, cwd)
+  const connection = connections.resolve(config.agent, cwd, project)
   const signal = AbortSignal.timeout(90_000)
   try {
     connections.ready(config.agent, connection, cwd)
@@ -459,7 +463,7 @@ async function historyAction(data,cancelled) {
   if (!['preview','send'].includes(data.action) || !['codex','claude','dsh','antigravity'].includes(target))
     throw Error('请选择可用的 Agent。')
   const same = target === item.agent
-  const connection = connections.resolve(target, item.cwd)
+  const connection = connections.resolve(target, item.cwd, db.prepare('SELECT id FROM projects WHERE cwd=?').get(item.cwd)?.id)
   const existing = db.prepare('SELECT id FROM projects WHERE cwd=?').get(item.cwd)
   const copy = same && item.restore==='messages'
   const rows = copy ? restore ?? page.messages.map(({role,text})=>({role,text})) : page.excerpt
@@ -482,7 +486,7 @@ async function historyAction(data,cancelled) {
   const project = openProject(item.cwd)
   checkIdle(project)
   await prepareRecall(project, [step])
-  if (!sameRelayRoute(connection, connections.resolve(target, project.cwd))) throw Error('连接已更新，请重新预览。')
+  if (!sameRelayRoute(connection, connections.resolve(target, project.cwd, project.id))) throw Error('连接已更新，请重新预览。')
   if (item.restore==='messages') {
     await sessionHistory.read({id:item.id,version:item.version})
     if(JSON.stringify(projectMemory.scrub(project.id,rows))!==JSON.stringify(excerpt)) throw Error('记忆已变化，请重新预览。')
@@ -666,7 +670,7 @@ function suggestionScope(project) {
   const todos = selected.map(({ id, title, source, pinned }) => ({ id, title, source, pinned }))
   const constraints = projectConstraints(project.id)
   const history = memory.snapshot(project.id)
-  const connection = connections.resolve('codex', project.cwd)
+  const connection = connections.resolve('codex', project.cwd, project.id)
   const version = historyVersion(project.id, history)
   return { run, todos, constraints, history, version, connection,
     key: JSON.stringify([run, todos, selected.map(item=>item.revision), constraints.version, version, connection.revision]) }
@@ -685,7 +689,8 @@ function scrubHistory(projectId, context) {
 }
 
 async function nextSuggestion(project, data) {
-  if (workbenchSettings.read().suggestions === false || resources.asleep(project.id)) return null
+  const prefs = workbenchSettings.view(project.id).values
+  if (! (prefs.suggestions ?? true) || prefs.access_codex==='off' || resources.asleep(project.id)) return null
   const scope = suggestionScope(project)
   if (!scope || Number(data.run) !== scope.run.id) return null
   if (data.constraintsVersion != null && data.constraintsVersion !== scope.constraints.version) return null
@@ -827,7 +832,7 @@ function handoffPreview(project, source, step) {
   const withVerification = verifiesWriteTests(step)
   const history = source ? [source] : []
   const rows = buildContext(project,history,undefined,undefined,step.task,withVerification)
-  const connection = connections.resolve(step.agent,project.cwd)
+  const connection = connections.resolve(step.agent,project.cwd, project.id)
   const {context,contextUsage} = prepareContext(project,rows,projectConstraints(project.id),step,connection,history)
   if (source?.allowRead) contextUsage.allowRead=source.id
   const token = source ? createHash('sha256').update(JSON.stringify([context,contextUsage,step,connectionVersion(connection)])).digest('hex') : null
@@ -960,7 +965,7 @@ function grokDraftGuard(project,run,entries,constraints,connection) {
   const history = entries.find(e=>e.projectHistory)?.projectHistory
   return () => {
     if (constraints.version !== projectConstraints(project.id).version || selectedTodos() !== todos ||
-        !sameRelayRoute(connection,connections.resolve('grokbot',project.cwd))) return false
+        !sameRelayRoute(connection,connections.resolve('grokbot',project.cwd, project.id))) return false
     if (preferences && JSON.stringify(preferences) !== JSON.stringify(personal.read().text)) return false
     if (memoryVersion !== projectMemory.revision(project.id) && projectMemory.staleRun(project.id)(run.id)) return false
     if (history) {
@@ -1043,7 +1048,22 @@ async function execute(run, project, live, sequence, verifyTests, constraints, h
     !sequence && 'In memoryQuotes include up to three exact verbatim sentences of durable project decisions explicitly stated in the current User task. Keep exceptions, reasons, scope and conditions with the decision in one quote. Never generalize an exception or change wording. Exclude secrets, examples, temporary requests, history, and your own conclusions. These are for human review only. Leave empty if none.',
     'In add, list concise unfinished commitments explicitly accepted by the user or newly discovered required follow-ups for this task. Use the user language, skip generic suggestions, and avoid duplicating the open items. In complete, include {"id":number,"evidence":"what was verified in this run"} for any listed item actually completed. Do not invent verification. Leave both arrays empty if there is no change.',
   ].filter(Boolean).join('\n\n')
+  let release, timer, timedOut = false
+  const policy = relay ? relay.setup.policy ?? {} : workbenchSettings.policy(project.id)
   try {
+    workbenchSettings.check(project.id,[run])
+    release = await slots.acquire(project.id,policy.parallelLimit,live.controller.signal,()=>{
+      live.progress='等待可用的并发名额…'
+      updated()
+    })
+    live.controller.signal.throwIfAborted()
+    workbenchSettings.check(project.id,[run])
+    live.progress='启动 Agent…'
+    if (policy.stepTimeout) timer=setTimeout(()=>{
+      timedOut=true
+      live.approval?.resolve(false)
+      live.controller.abort()
+    },policy.stepTimeout*60000)
     if(previewError)throw previewError
     connections.ready(run.agent, connection, project.cwd)
     // Capture the revision before any asynchronous preparation. A later edit must
@@ -1097,7 +1117,7 @@ async function execute(run, project, live, sequence, verifyTests, constraints, h
         if(result.edits?.size || result.testEvidence) throw Error('已有操作记录，不能追加补读。')
         const ref = '运行 #'+allowed
         if(memoryRevision!==projectMemory.revision(project.id) || personalRevision!==personal.read().revision ||
-          constraints.version!==projectConstraints(project.id).version || !sameRelayRoute(connection,connections.resolve(run.agent,project.cwd)) ||
+          constraints.version!==projectConstraints(project.id).version || !sameRelayRoute(connection,connections.resolve(run.agent,project.cwd, project.id)) ||
           projectMemory.staleRun(project.id)(allowed) || !exactRecall(project.id,ref)?.hits.some(h=>h.kind==='run' && h.id===allowed))
           throw Error('补读来源或连接已变化，请核对后重新交接。')
         const source=handoffSource(project,allowed)
@@ -1219,6 +1239,18 @@ async function execute(run, project, live, sequence, verifyTests, constraints, h
       if (reason.code !== 'agent') connectionIssue = reason
     }
   } finally {
+    clearTimeout(timer)
+    release?.()
+    if (timedOut) {
+      status='failed'
+      summary.fault='timeout'
+      error='单步执行超过 '+policy.stepTimeout+' 分钟，已停止。'
+      testFailure=undefined
+      testsVerified=false
+      testStatus=undefined
+      connectionIssue=undefined
+      missingProof=false
+    }
     live.approval?.resolve(false)
     const tests = testFailure ? `${testFailure.command}\n退出码 ${testFailure.exitCode}\n${testFailure.failedCases.join('\n')}` : evidence
     const details = runReport(output || error, declared, { tests, edits }, remaining)
@@ -1258,6 +1290,7 @@ async function execute(run, project, live, sequence, verifyTests, constraints, h
       details.report.grokReceipt=live.grokReceipt
       summary.transport='routine'
     }
+    details.report.executionPolicy={...policy,mode:run.mode}
     if(live.flow) details.report.flowNode=live.flow
     if (relay && missingProof && run.agent!=='localtest') blocked = { code: 'missing_proof', message: error }
     if (relay && recoverableConnectionErrors.has(connectionIssue?.code)) {
@@ -1537,7 +1570,7 @@ function launchParallelReviews(project, relay) {
     const item = relay.steps[stage]
     const workspace = createGitReviewerWorkspace(setup.workspace, review, gitWorkspaces)
     const execution = executionProject(project, workspace)
-    const connection = connections.resolve(item.agent, execution.cwd)
+    const connection = connections.resolve(item.agent, execution.cwd, project.id)
     if (connection.problem) throw connection.problem
     if (!sameRelayRoute(setup.routes[item.agent], connection)) {
       throw new ConnectionError('route_changed', '原接力的 Agent 连接已更改，请恢复原配置后继续。')
@@ -1572,7 +1605,7 @@ function launchRecordedStep(project, relay) {
     ? '\n\n你在待办中补充的要求\n' + setup.resumed.notes : '')
   const item = { ...base, task: relay.stopped && base.mode === 'write'
     ? '上次执行在结束前中断。请先核对当前已落盘的改动，保留已完成部分，再继续以下原任务。\n\n' + task : task }
-  const selected = connections.resolve(item.agent, execution.cwd)
+  const selected = connections.resolve(item.agent, execution.cwd, project.id)
   const expected = setup.routes[item.agent]
   const connection = sameRelayRoute(expected, selected) ? selected : {
     ...selected, ...expected.route, revision: expected.revision,
@@ -1613,12 +1646,13 @@ function launchRecordedStep(project, relay) {
 
 function launch(project, steps, source, resumed = null, template = null, history = null) {
   checkIdle(project)
+  workbenchSettings.check(project.id,steps)
   discardSuggestion(project.id)
   const constraints = projectConstraints(project.id)
   const snapshot = memory.snapshot(project.id).context
   if (steps.length === 1 && steps[0].agent!=='localtest') {
     const item = steps[0]
-    const first = startStep(project, item, source ? [source] : [], false, constraints, snapshot, connections.resolve(item.agent, project.cwd), { history })
+    const first = startStep(project, item, source ? [source] : [], false, constraints, snapshot, connections.resolve(item.agent, project.cwd, project.id), { history })
     void first.completion.then(() => { memory.summarize(project.id, true); updated() })
       .catch(error => console.error('Agent run stopped:', error.message))
     return { id: first.run.id }
@@ -1632,11 +1666,12 @@ function launch(project, steps, source, resumed = null, template = null, history
   const workspace = resumed ? template.workspace : template?.isolated ? createGitWorkspace(project.cwd, gitWorkspaces) : undefined
   const execution = executionProject(project, workspace)
   const routes = resumed ? template.routes : Object.fromEntries([...new Set(steps.map(step => step.agent))].map(agent => {
-    const connection = connections.resolve(agent, execution.cwd)
+    const connection = connections.resolve(agent, execution.cwd, project.id)
     if (template?.versions && template.versions[agent]!==connectionVersion(connection)) throw Error('独立工作区的连接与已确认配置不同，已停止派活。')
     return [agent, { revision: connection.revision, parts: connection.parts, route: connections.publicRoute(connection) }]
   }))
-  const setup = { constraints, snapshot, routes, workspace, canvas: template?.canvas, reworkLimit: resumed ? template.reworkLimit : workbenchSettings.read().reworkLimit,
+  const setup = { constraints, snapshot, routes, workspace, canvas: template?.canvas, reworkLimit: resumed ? template.reworkLimit : workbenchSettings.policy(project.id).reworkLimit,
+    policy: resumed ? template.policy : workbenchSettings.policy(project.id),
     ...(template?.parallel && { parallel: true }),
     ...(template?.delegation && { delegation:template.delegation }),
     source: source && { id: source.id, edited: source.edited, testFailure: source.testFailure },
@@ -1655,7 +1690,7 @@ function delegationScope(project,request) {
   const constraints=projectConstraints(project.id)
   const choices={}, versions={}
   for(const agent of new Set([request.planner,...request.team])) {
-    const connection=connections.resolve(agent,project.cwd)
+    const connection=connections.resolve(agent,project.cwd, project.id)
     choices[agent]=connections.publicRoute(connection)
     versions[agent]=connectionVersion(connection)
   }
@@ -1668,10 +1703,11 @@ function delegationScope(project,request) {
 async function generateDelegation(project,data,res) {
   checkIdle(project)
   const request=delegationRequest(data)
+  workbenchSettings.check(project.id,[{agent:request.planner,mode:'review'},...request.team.map(agent=>({agent}))])
   const before=delegationScope(project,request)
   const cwd=join(dataDir,'plan-agent')
   mkdirSync(cwd,{recursive:true})
-  const connection=connections.resolve(request.planner,cwd)
+  const connection=connections.resolve(request.planner,cwd, project.id)
   if(connectionVersion(connection)!==before.versions[request.planner]) throw Error('项目使用独立的 Agent 配置，无法沿用原路由生成分工。')
   const controller=new AbortController()
   const timer=setTimeout(()=>controller.abort(),120000)
@@ -1712,7 +1748,7 @@ async function dispatchDelegation(project,data) {
   const scope=delegationScope(project,draft)
   const {steps,template}=desk.approve(project.id,data,scope.version)
   for(const agent of new Set(steps.map(s=>s.agent))) {
-    const connection=connections.resolve(agent,project.cwd)
+    const connection=connections.resolve(agent,project.cwd, project.id)
     if(connection.problem) throw connection.problem
     connections.ready(agent,connection,project.cwd)
   }
@@ -1755,7 +1791,7 @@ function checkpointPreview(project, relay) {
   const target = executionProject(project, relay.setup.workspace)
   const pending = [...new Set(relay.steps.slice(stage).map(step => step.agent))]
   const routeIssues = pending.map(agent => routeIssue(agent, stepLabels[agent].label, relay.setup.routes?.[agent],
-    connections.resolve(agent, target.cwd))).filter(Boolean)
+    connections.resolve(agent, target.cwd, project.id))).filter(Boolean)
   const preview = { routeIssues, stage: relay.cursor.stage, agent: step.agent, mode: step.mode, task: relay.cursor.task ?? step.task,
     stopped: relay.stopped, needsConsent, workspaceChanged, changes }
   return { ...preview, token: createHash('sha256').update(JSON.stringify([relay.id, relay.cursor, preview])).digest('hex') }
@@ -1795,7 +1831,7 @@ function reviseGitReview(project, data) {
     throw Error('独立工作区与批注快照不一致，已停止返工。')
   const routes = {}
   for (const { agent } of steps) {
-    const selected = connections.resolve(agent, original.cwd)
+    const selected = connections.resolve(agent, original.cwd, project.id)
     if (selected.problem) throw selected.problem
     if (prior.routes[agent] && !sameRelayRoute(prior.routes[agent], selected))
       throw Error(stepLabels[agent].label + ' 的连接已更改，请恢复原配置后再返工。')
@@ -1804,6 +1840,7 @@ function reviseGitReview(project, data) {
   // Fork the reviewed files, not the original branch or a prior Agent session.
   const workspace = createGitReviewerWorkspace(prior.workspace, review, gitWorkspaces)
   const setup = { workspace, routes, parallel: true, reworkLimit: prior.reworkLimit ?? maxReworks,
+    policy: prior.policy,
     constraints: projectConstraints(project.id), snapshot: memory.snapshot(project.id).context, resumed: prior.resumed,
     feedback: { parent: relay.id, token: review.token, tree: review.tree, notes } }
   discardSuggestion(project.id)
@@ -1871,7 +1908,7 @@ function trackSubmission(project, data, result, todo) {
 }
 
 async function start(project, data) {
-  const steps = prepareSteps({ ...data, mode: data.mode ?? (data.handoff == null ? workbenchSettings.read().defaultMode : 'review') })
+  const steps = prepareSteps({ ...data, mode: data.mode ?? (data.handoff == null ? workbenchSettings.view(project.id).values.defaultMode : 'review') })
   checkIdle(project)
   if (data.branch != null) {
     const parent = runDetail(project, Number(data.branch))
@@ -1915,7 +1952,7 @@ function recoveryPlan(project, todo) {
   if (workspace) validateOriginalWorkspace(project, workspace)
   const target = execution.cwd
   const token = createHash('sha256').update(JSON.stringify([batch, todo.id, todo.source, todo.notes, target, template, routes, reworkLimit])).digest('hex')
-  return { ...template, workspace, routes, reworkLimit, target, token }
+  return { ...template, policy:relay.setup.policy, workspace, routes, reworkLimit, target, token }
 }
 
 function resumeTodo(project, todo, data) {
@@ -1930,7 +1967,7 @@ function resumeTodo(project, todo, data) {
   const template = recoveryPlan(project, todo)
   if (data.token !== template.token) throw Error('请重新打开待办并核对写入位置和审阅方式。')
   for (const [agent, saved] of Object.entries(template.routes)) {
-    const current = connections.resolve(agent, template.target)
+    const current = connections.resolve(agent, template.target, project.id)
     if (current.problem) throw current.problem
     if (!sameRelayRoute(saved, current)) throw Error(stepLabels[agent].label + ' 的原路由或模型已更改，请恢复原配置后继续。')
   }
@@ -1957,6 +1994,7 @@ const uiAssets = new Map([
   ['/assets/workbench.css', ['./assets/workbench.css', 'text/css']],
   ['/assets/task-center-ui.mjs', ['./assets/task-center-ui.mjs', 'text/javascript']],
   ['/assets/typography.mjs', ['./assets/typography.mjs', 'text/javascript']],
+  ['/assets/settings-panel.mjs', ['./assets/settings-panel.mjs', 'text/javascript']],
   ['/assets/session-history-ui.mjs', ['./assets/session-history-ui.mjs', 'text/javascript']],
   ['/assets/conversation-learning-ui.mjs', ['./assets/conversation-learning-ui.mjs', 'text/javascript']],
   ['/assets/relay-logo.png', ['./assets/relay-logo.png', 'image/png']],
@@ -1998,7 +2036,7 @@ function mobileDraft(project,id) {
   const template=workflows.workflow(project.id,id)
   if (!eligibleMobile(template)) throw Error('只能授权保留人工确认的独立工作区接力。')
   const scope=delegationScope(project,{planner:template.steps[0].agent,team:template.steps.map(step=>step.agent),write:true})
-  const version=createHash('sha256').update(JSON.stringify([project.id,id,template,scope.version,workbenchSettings.read().reworkLimit])).digest('hex')
+  const version=createHash('sha256').update(JSON.stringify([project.id,id,template,scope.version,workbenchSettings.policy(project.id)])).digest('hex')
   return {template,version,versions:scope.versions}
 }
 
@@ -2105,12 +2143,15 @@ export const server = createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/api/task-center') return reply(res, taskCenter.list())
     if (req.method === 'GET' && url.pathname === '/api/agents') {
       await startupScan
-      return reply(res, savedAgents())
+      return reply(res, savedAgents(url.searchParams.has('project') ? projectFor(url.searchParams.get('project')) : null))
     }
     if(req.method==='GET'&&url.pathname==='/api/release')return reply(res,updater.view())
     if (req.method === 'GET' && url.pathname === '/api/storage') return reply(res, await storage.list(url.searchParams.has('overview')))
     if (req.method === 'GET' && url.pathname === '/api/personal-preferences') return reply(res, personal.read())
-    if (req.method === 'GET' && url.pathname === '/api/settings') return reply(res, workbenchSettings.read())
+    if (req.method === 'GET' && url.pathname === '/api/settings') {
+      if (url.searchParams.has('project')) return reply(res, workbenchSettings.view(projectFor(url.searchParams.get('project')).id))
+      return reply(res, url.searchParams.has('scope') ? workbenchSettings.view() : workbenchSettings.read())
+    }
     if (req.method === 'GET' && url.pathname === '/api/external-tasks') {
       const result = externalTasks.scan()
       const discover=url.searchParams.get('native')==='1'
@@ -2206,8 +2247,12 @@ export const server = createServer(async (req, res) => {
     if(url.pathname==='/api/notices')return reply(res,kit.inbox(data))
     if (url.pathname === '/api/personal-preferences') return reply(res, personal.save(data))
     if (url.pathname === '/api/settings') {
-      const result = workbenchSettings.save(data)
-      if (result.suggestions === false) for (const id of suggestions.keys()) discardSuggestion(id)
+      const scoped = Object.hasOwn(data,'changes')
+      const id = scoped && data.project!=null ? projectFor(data.project).id : null
+      if(scoped) workbenchSettings.saveScoped(id,data.changes)
+      const result = scoped ? workbenchSettings.view(id) : workbenchSettings.save(data)
+      slots.drain()
+      for (const key of suggestions.keys()) if(!id||id===key) discardSuggestion(key)
       return reply(res,result)
     }
     if (url.pathname === '/api/scheduled-reports') {
@@ -2263,10 +2308,11 @@ export const server = createServer(async (req, res) => {
     }
     if (url.pathname === '/api/agents/model') {
       if (agentScan || active.size || checkingAgents.size || planning.size) throw Error('请等待扫描、运行和验证结束后再指定模型。')
-      connections.setModel(data,connectionCheckDir)
-      for(const id of suggestions.keys())discardSuggestion(id)
+      const scope=data.project!=null ? projectFor(data.project) : null
+      connections.setModel(data,scope?.cwd??connectionCheckDir,scope?.id)
+      for(const id of suggestions.keys())if(!scope||scope.id===id)discardSuggestion(id)
       updated()
-      return reply(res,savedAgents())
+      return reply(res,savedAgents(scope))
     }
     if (url.pathname === '/api/agents/context') {
       if (!Object.hasOwn(agents,data.agent)) throw Error('未知 Agent。')
@@ -2280,9 +2326,9 @@ export const server = createServer(async (req, res) => {
     }
     if (url.pathname === '/api/agents/verify') {
       const list = data.agent ? [data.agent] : Object.keys(agents)
-      const scope=data.agent && data.project ? projectFor(data.project) : null
+      const scope=data.project!=null ? projectFor(data.project) : null
       await Promise.all(list.map(agent=>verifyAgent(agent,scope)))
-      return reply(res, savedAgents())
+      return reply(res, savedAgents(scope))
     }
     if (url.pathname === '/api/projects') {
       return reply(res, openProject(data.cwd))
@@ -2389,7 +2435,7 @@ export const server = createServer(async (req, res) => {
       if (!(relay.setup.parallel && relay.cursor.stage > 0)) {
         const execution = executionProject(project, relay.setup.workspace)
         for (const agent of new Set(relay.steps.slice(relay.cursor.stage).map(step => step.agent))) {
-          const current = connections.resolve(agent, execution.cwd)
+          const current = connections.resolve(agent, execution.cwd, project.id)
           if (current.problem) throw current.problem
           if (!sameRelayRoute(relay.setup.routes[agent], current)) {
             throw Error(`${stepLabels[agent].label} 的接力配置已更改，请恢复原配置后继续。`)
@@ -2478,7 +2524,7 @@ export const server = createServer(async (req, res) => {
           target, token, isolated, parallel, human, reworkLimit,
           source: todo.source, agent: todo.run.agent, task: todo.steps[0].task, notes: todo.notes,
           ...prepareContext(project,buildContext(project,[todo.run],[todo.source]),projectConstraints(project.id),
-            todo.steps[0],connections.resolve(todo.steps[0].agent,target),[todo.run]),
+            todo.steps[0],connections.resolve(todo.steps[0].agent,target, project.id),[todo.run]),
         })
       }
       if (data.action === 'pin') {

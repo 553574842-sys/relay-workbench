@@ -20,7 +20,7 @@ const safeError=e=>redactConnectionText(e?.message||'工作流执行失败。').
 // The key encodes an immutable template, parent step, branch/iteration and local
 // step. Only completed receipts can be replayed. Gates never infer an answer.
 export function createFlowRunner({db,workflows,transact,updated,executionProject,makeWorkspace,review,connections,
-  constraints,snapshot,checkIdle,startStep,runDetail,stale,prepareRecall,changes,onFinish}) {
+  constraints,snapshot,checkIdle,startStep,runDetail,stale,prepareRecall,changes,onFinish,settings}) {
   db.exec('CREATE TABLE IF NOT EXISTS flow_receipts (batch INTEGER NOT NULL REFERENCES relay_batches(id), path TEXT NOT NULL, run INTEGER NOT NULL REFERENCES runs(id), value TEXT, PRIMARY KEY(batch,path))')
   db.exec('CREATE TABLE IF NOT EXISTS flow_images (run INTEGER PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE, type TEXT NOT NULL, content BLOB NOT NULL)')
   const getImage=db.prepare('SELECT type,content FROM flow_images i JOIN runs r ON r.id=i.run WHERE r.project=? AND i.run=? AND r.status=\'done\'')
@@ -65,10 +65,10 @@ export function createFlowRunner({db,workflows,transact,updated,executionProject
       return result
     })
   }
-  function pin(program,cwd) {
+  function pin(program,cwd,project) {
     const routes={}
     for(const key of program.agents) {
-      const c=connections.resolve(key,cwd)
+      const c=connections.resolve(key,cwd,project)
       routes[key]={revision:c.revision,route:connections.publicRoute(c),parts:c.parts}
     }
     for(const flow of Object.values(program.templates)) for(const step of flow.steps) {
@@ -79,7 +79,7 @@ export function createFlowRunner({db,workflows,transact,updated,executionProject
     return routes
   }
   function connection(relay,cwd,agent) {
-    const selected=connections.resolve(agent,cwd)
+    const selected=connections.resolve(agent,cwd,relay.project)
     const issue=routeIssue(agent,agent,relay.setup.routes[agent],selected)
     if(issue) throw Error(issue.message)
     return selected
@@ -101,9 +101,10 @@ export function createFlowRunner({db,workflows,transact,updated,executionProject
     if(writers.length&&consent!==token) throw Error('请先核对子工作流的修改权限和执行目录。')
     if(external) program.external=external
     if(template.kit)program.kit=template.kit
+    settings?.check(project.id,Object.values(program.templates).flatMap(flow=>flow.steps))
     const workspace=template.isolated?makeWorkspace(project.cwd):undefined
     const target=executionProject(project,workspace)
-    const setup={program,workspace,routes:pin(program,target.cwd),canvas:template.canvas,
+    const setup={program,workspace,routes:pin(program,target.cwd,project.id),canvas:template.canvas,policy:settings?.policy(project.id),
       constraints:constraints(project.id),snapshot:snapshot(project.id)}
     const batch=transact(()=>workflows.begin(project.id,template.steps,template,setup,{stage:0,attempt:0,token:randomUUID()}))
     schedule(project,batch)

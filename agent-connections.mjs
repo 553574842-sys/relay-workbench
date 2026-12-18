@@ -299,6 +299,15 @@ export function createAgentConnections(db, dataDir, {grokConfig}={}) {
     CREATE TABLE IF NOT EXISTS agent_model_pins (
       agent TEXT NOT NULL, route TEXT NOT NULL, base TEXT NOT NULL, model TEXT NOT NULL, PRIMARY KEY(agent,route)
     );
+    CREATE TABLE IF NOT EXISTS project_model_pins (
+      project INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      agent TEXT NOT NULL, route TEXT NOT NULL, base TEXT NOT NULL, model TEXT NOT NULL,
+      PRIMARY KEY(project,agent,route)
+    );
+    CREATE TABLE IF NOT EXISTS scoped_checks (
+      agent TEXT NOT NULL, revision TEXT NOT NULL, status TEXT NOT NULL, code TEXT, message TEXT,
+      checked TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(agent,revision)
+    );
     CREATE TABLE IF NOT EXISTS agent_connection_checks (
       agent TEXT PRIMARY KEY, revision TEXT NOT NULL, status TEXT NOT NULL, code TEXT, message TEXT, checked TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
@@ -326,11 +335,16 @@ export function createAgentConnections(db, dataDir, {grokConfig}={}) {
   }
 
   const pinRow=db.prepare('SELECT base,model FROM agent_model_pins WHERE agent=? AND route=?')
-  function resolve(agent,cwd,base=resolveBase(agent,cwd)) {
+  const localPin=db.prepare('SELECT base,model FROM project_model_pins WHERE project=? AND agent=? AND route=?')
+  function resolve(agent,cwd,project,base=resolveBase(agent,cwd)) {
     if(!['codex','claude','dsh','antigravity'].includes(agent)) return base
-    const pin=pinRow.get(agent,base.id)
+    const global=pinRow.get(agent,base.id)
+    const local=project ? localPin.get(project,agent,base.id) : undefined
+    const pin=local ?? global
     const version=connectionVersion(base)
-    const preference={value:pin?.model||'',version:digest([agent,base.id,version,pin])}
+    const preference={value:pin?.model||'',version:digest([agent,base.id,version,global,project,local]),
+      scope:local?'project':global?'global':'native',global:global?.model||base.model||''}
+    if(project) base={...base,projectScope:project}
     if(!pin)return {...base,preference}
     const connection={...base,preference,pinnedModel:pin.model,model:pin.model,
       revision:digest([base.revision,pin.base,pin.model]),suggestionsCompatible:false}
@@ -343,18 +357,20 @@ export function createAgentConnections(db, dataDir, {grokConfig}={}) {
     return connection
   }
 
-  function setModel({agent,version,model,confirm},cwd) {
+  function setModel({agent,version,model,confirm},cwd,project) {
     if(!['codex','claude','dsh','antigravity'].includes(agent)||confirm!==true)throw Error('请确认当前 Agent 的模型设置。')
     const base=resolveBase(agent,cwd)
-    const current=resolve(agent,cwd,base)
+    const current=resolve(agent,cwd,project,base)
     if(version!==current.preference.version) throw Error('连接或模型已变化，请重新打开设置。')
     if(model==='') {
-      db.prepare('DELETE FROM agent_model_pins WHERE agent=? AND route=?').run(agent,current.id)
+      if(project) db.prepare('DELETE FROM project_model_pins WHERE project=? AND agent=? AND route=?').run(project,agent,current.id)
+      else db.prepare('DELETE FROM agent_model_pins WHERE agent=? AND route=?').run(agent,current.id)
       return
     }
     if(!validModel(model)||!/^[a-z0-9]/i.test(model)||/^(?:auto$|default$|sk-|ghp_|github_pat_|eyJ|https?:)/i.test(model)) throw Error('请输入明确的模型 ID，或留空使用原配置。')
     if(base.problem) throw base.problem
-    db.prepare('INSERT OR REPLACE INTO agent_model_pins VALUES(?,?,?,?)').run(agent,base.id,connectionVersion(base),model)
+    if(project) db.prepare('INSERT OR REPLACE INTO project_model_pins VALUES(?,?,?,?,?)').run(project,agent,base.id,connectionVersion(base),model)
+    else db.prepare('INSERT OR REPLACE INTO agent_model_pins VALUES(?,?,?,?)').run(agent,base.id,connectionVersion(base),model)
   }
 
   function resolveBase(agent, cwd) {
@@ -409,18 +425,19 @@ export function createAgentConnections(db, dataDir, {grokConfig}={}) {
 
   function ready(agent, snapshot, cwd) {
     if (snapshot.problem) throw snapshot.problem
-    if (!sameRelayRoute(snapshot, resolve(agent, cwd))) throw new ConnectionError('route_changed', '此接力的连接配置已更改，请重新启动接力以使用新配置。')
+    if (!sameRelayRoute(snapshot, resolve(agent, cwd, snapshot.projectScope))) throw new ConnectionError('route_changed', '此接力的连接配置已更改，请重新启动接力以使用新配置。')
     if (snapshot.claudeDir) mkdirSync(snapshot.claudeDir, { recursive: true })
   }
 
   function publicRoute({ id, label, source, model }) { return { id, label, source, model } }
 
   function timeline(agent, revision) {
-    return connectionTimeline(db, agent, revision, checkRow.get(agent, revision))
+    const checked=db.prepare('SELECT status,code,message,checked FROM scoped_checks WHERE agent=? AND revision=?').get(agent,revision)
+    return connectionTimeline(db, agent, revision, checked ?? checkRow.get(agent, revision))
   }
 
-  function describe(agent, cwd) {
-    const current = resolve(agent, cwd)
+  function describe(agent, cwd, project) {
+    const current = resolve(agent, cwd, project)
     const tests = db.prepare('SELECT tests FROM run_connections WHERE revision = ? AND tests IS NOT NULL ORDER BY run DESC LIMIT 1')
       .get(current.revision)?.tests
     return {
@@ -435,6 +452,9 @@ export function createAgentConnections(db, dataDir, {grokConfig}={}) {
 
   function finishCheck(agent, route, error) {
     const detail = error ? connectionFailure(error, route) : null
+    db.prepare('INSERT OR REPLACE INTO scoped_checks(agent,revision,status,code,message) VALUES(?,?,?,?,?)')
+      .run(agent,route.revision,error?'failed':'verified',detail?.code??null,detail?connectionFailureText(detail):null)
+    if(route.projectScope) return
     db.prepare(`INSERT INTO agent_connection_checks (agent, revision, status, code, message) VALUES (?, ?, ?, ?, ?)
       ON CONFLICT(agent) DO UPDATE SET revision = excluded.revision, status = excluded.status,
       code = excluded.code, message = excluded.message, checked = CURRENT_TIMESTAMP`)
