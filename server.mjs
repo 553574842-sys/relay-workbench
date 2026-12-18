@@ -24,7 +24,7 @@ import { isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { agents as existingAgents, runCodex, runClaude } from './agents.mjs'
 import { acpAgents, runAcp } from './acp.mjs'
-import { prepareIsolatedNpmTests, ProjectTestFailure, MissingProjectTestEvidence } from './project-tests.mjs'
+import { prepareIsolatedNpmTests, ProjectTestFailure, MissingProjectTestEvidence, skipsStepTests } from './project-tests.mjs'
 import { advanceRelay, canRework, isLastStep, maxReworks, planRework, reworkStopped } from './relay.mjs'
 import { providerHealth, reviewArbitration, reviewPosition } from './review-safety.mjs'
 import {createUpdater,installedPackage} from './release-manager.mjs'
@@ -1365,7 +1365,7 @@ function startStep(project, item, history, sequence, constraints, snapshot, conn
   const explicitTests = testRequest.test(item.task)
   const implicitTests = item.agent === 'dsh' && sequence && /^(?:只读)?审查(?:修复|改动|代码)?[。!！]?$/.test(item.task)
     || item.agent === 'antigravity' && final && /^(?:只读)?(?:验证|验收)(?:修复|改动|代码)?[。!！]?$/.test(item.task)
-  const skipTests = /(?:不要|不用|无需|禁止|别|不)\s*(?:再)?\s*(?:运行|执行|跑|调用)[^，。；\n]{0,15}(?:单测|测试|工具|终端|命令)|\b(?:do not|don't|skip)\s+(?:run(?:ning)?\s+)?(?:the\s+)?(?:tests?|tools?|terminal)\b/i.test(item.task)
+  const skipTests = skipsStepTests(item.task)
   const retrieved = entries.find(entry => entry.retrievedMemory)?.retrievedMemory ?? []
   const testTodo = [
     ...(entries.find(entry => entry.openTodos)?.openTodos ?? []),

@@ -1,6 +1,6 @@
 import { createInterface } from 'node:readline'
 import { agentLauncher, spawnAgent } from './agent-launchers.mjs'
-import { codexSuiteProof } from './project-tests.mjs'
+import { codexSuiteProof, projectTests } from './project-tests.mjs'
 import { captureCommand, captureEdits } from './handoff.mjs'
 import { ConnectionError } from './agent-connections.mjs'
 import { projectTestToolName, createAgentTestTool } from './agent-test-tool.mjs'
@@ -142,7 +142,13 @@ export async function runCodex(options) {
     threadId = thread.id
     if (!threadId || threadId === options.fork?.id) throw Error('无法建立独立的 Codex 分支，已停止。')
     options.saveSession(threadId)
-    const { turn } = await request('turn/start', { threadId, input: [{ type: 'text', text: options.prompt }] })
+    let text = options.prompt
+    if (options.verifyTests) {
+      const plan = projectTests(options.cwd, 'codex')
+      const command = plan.command.startsWith('node --permission ') ? 'node --test' : plan.command
+      text += '\n\n本棒需要可核验的完整测试记录。请先完成所有检查和改动，最后一次工具调用单独运行以下完整命令，不要拼接 git、输出重定向、退出码处理或其他语句。保留完整的测试统计，之后直接交接。\n' + command
+    }
+    const { turn } = await request('turn/start', { threadId, input: [{ type: 'text', text }] })
     turnId = turn.id
     const result = await Promise.race([completed, exited])
     if (stopping || result.status === 'interrupted') return { cancelled: true }

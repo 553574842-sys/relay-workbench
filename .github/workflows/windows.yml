@@ -40,10 +40,18 @@ jobs:
         run: |
           $out=Join-Path $env:RUNNER_TEMP 'portable'
           $params=@{}
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') { $params.ReleaseVersion='v1.3.0-beta.2' }
           if ($env:GITHUB_REF_TYPE -eq 'tag') { $params.ReleaseVersion=$env:GITHUB_REF_NAME }
           $head=git rev-parse HEAD
           ./packaging/build-windows.ps1 -OutputPath "$out/RelayWorkbench.exe" -NodeRoot (Split-Path -Parent (Get-Command node.exe).Source) -DesktopDependencies ./packaging -WebView2Sdk "$env:RUNNER_TEMP/webview" -SourceCommit $head @params
           Copy-Item -LiteralPath 'LICENSE','THIRD_PARTY_NOTICES.md' -Destination $out
+      - name: Exercise the per-user beta installer, offline upgrade and real EXE rollback
+        if: github.event_name == 'workflow_dispatch' || (github.ref_type == 'tag' && contains(github.ref_name, '-beta.'))
+        run: |
+          $head=git rev-parse HEAD
+          $old=Join-Path $env:RUNNER_TEMP 'beta-baseline'
+          ./packaging/build-windows.ps1 -OutputPath "$old/RelayWorkbench.exe" -NodeRoot (Split-Path -Parent (Get-Command node.exe).Source) -DesktopDependencies ./packaging -WebView2Sdk "$env:RUNNER_TEMP/webview" -SourceCommit $head -ReleaseVersion v0.0.0-beta.1
+          node packaging/smoke-release.mjs "$env:RUNNER_TEMP/portable" $head --beta-cycle $old
       - name: Check out a fixed previous desktop build for upgrade testing
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:

@@ -5,7 +5,14 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {compileCanvas} from './workflow-graph.mjs'
 import {describeTest,runLocalTest} from './suite-node.mjs'
-import {ProjectTestFailure} from './project-tests.mjs'
+import {ProjectTestFailure,skipsStepTests} from './project-tests.mjs'
+
+test('a writer can leave testing to the next relay step without waiving an explicit test request',()=>{
+  for(const line of ['不能改测试，无需自己跑测试','请勿修改用例，不用自行运行完整测试','不要再亲自执行单测','do not run tests'])
+    assert.equal(skipsStepTests(line),true,line)
+  for(const line of ['请自己跑完整测试','不能改动测试文件，请使用 node --test 运行完整测试','自己执行单测','run tests'])
+    assert.equal(skipsStepTests(line),false,line)
+})
 
 test('test nodes compile from validated suites and never execute text or ask for agent write mode',()=>{
   const node={id:'verify',agent:'localtest',suite:'auto',x:211,y:10,mode:'review',task:'untrusted',pass:'end',fail:null}

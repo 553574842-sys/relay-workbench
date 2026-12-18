@@ -14,7 +14,8 @@ import {hash,fileHash} from '../release-channel.mjs'
 import {cleanAgentEnvironment,verifyInstalledAgents} from './installed-agents.mjs'
 
 const realAgents=process.argv[4]==='--installed-agents'
-const [folder,commit,previousFolder,previousCommit]=process.argv.slice(2,realAgents?4:undefined)
+const betaInstall=process.argv[4]==='--beta-cycle'
+const [folder,commit,previousFolder,previousCommit]=process.argv.slice(2,realAgents||betaInstall?4:undefined)
 function build(directory,revision){
   const exe=resolve(directory,'RelayWorkbench.exe')
   const manifest=JSON.parse(readFileSync(resolve(directory,'release.json'),'utf8'))
@@ -26,15 +27,23 @@ function build(directory,revision){
   return {manifest,exe,commit:revision}
 }
 const current=build(folder,commit)
-const initial=previousFolder?build(previousFolder,previousCommit):current
+const initial=betaInstall?build(process.argv[5],commit):previousFolder?build(previousFolder,previousCommit):current
+const installPath=betaInstall&&join(process.env.LOCALAPPDATA,'Programs','RelayWorkbenchBeta','RelayWorkbench.exe')
+if(betaInstall){
+  assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted','Installer tests require a disposable Windows runner')
+  assert.match(initial.manifest.version,/-beta\.[0-9]+$/)
+  assert.match(current.manifest.version,/-beta\.[0-9]+$/)
+  assert.equal(existsSync(installPath),false)
+  assert.equal(existsSync(join(process.env.LOCALAPPDATA,'RelayWorkbenchBeta')),false)
+}
 const listener=createServer().listen(0,'127.0.0.1')
 await once(listener,'listening')
-const port=String(listener.address().port)
+const port=betaInstall?'18739':String(listener.address().port)
 await new Promise(r=>listener.close(r))
 const origin='http://127.0.0.1:'+port
 // The .NET launcher expands 8.3 names before hashing its data directory.
 const data=mkdtempSync(join(realpathSync.native(tmpdir()),'relay-desktop-smoke-'))
-const identity=hash(resolve(data).toUpperCase())
+const identity=hash(resolve(betaInstall?join(process.env.LOCALAPPDATA,'RelayWorkbenchBeta','data'):data).toUpperCase())
 const cwd=join(data,'sample')
 mkdirSync(cwd)
 async function api(path,input){
@@ -49,13 +58,16 @@ const env=realAgents?cleanAgentEnvironment(data,port):{...process.env,WORKBENCH_
   WORKBENCH_CODEX:fixture,WORKBENCH_CLAUDE:fixture,WORKBENCH_AGY:fixture,WORKBENCH_DSH:fixture,
   WORKBENCH_GROKBOT:join(data,'absent.exe'),CODEX_HOME:join(data,'codex'),CLAUDE_CONFIG_DIR:join(data,'claude'),
   DSH_HOME:join(data,'dsh'),HOME:data}
+if(betaInstall){delete env.WORKBENCH_PORT;delete env.WORKBENCH_DATA}
 let running
-async function boot(target){
+async function boot(target,reopen=false){
   running=target
   const {exe,commit,manifest}=target
   // The server outlives its launcher. Captured pipes would remain open until server shutdown.
-  const launcher=spawn(exe,['--no-open'],{windowsHide:true,stdio:'ignore',cwd:data,timeout:65000,env})
+  const launcher=spawn(reopen?installPath:exe,betaInstall&&!reopen?['--install','--no-open']:['--no-open'],
+    {windowsHide:true,stdio:'ignore',cwd:data,timeout:120000,env})
   assert.equal((await once(launcher,'exit'))[0],0)
+  if(betaInstall)assert.equal(fileHash(installPath),manifest.sha256)
   const response=await fetch(origin+'/api/instance')
   assert.equal(response.headers.get('x-relay-data'),identity)
   const service=await response.json()
@@ -88,7 +100,7 @@ function sampleProject(){
   git('-c','user.name=Relay Test','-c','user.email=fixture@example.test','commit','-qm','Smoke')
 }
 async function smokeRelay(project){
-  const agentRows=await api(running===current?'agents':'agents/scan',running===current?undefined:{})
+  const agentRows=betaInstall||running===current ? await api('agents') : await api('agents/scan',{})
   for(const name of ['codex','claude','dsh','antigravity']){
     const row=agentRows.find(r=>r.agent===name)
     assert.equal(row.status,'configured')
@@ -133,6 +145,32 @@ async function verifyFixture(){
   const id=await smokeRelay(project)
   const token=await verifyPending(project,id)
   await stop()
+  if(betaInstall){
+    await boot(current)
+    await api('agents')
+    const release=await api('release')
+    assert.equal(release.previousHash,initial.manifest.sha256)
+    const snapshot=new DatabaseSync(release.backup,{readOnly:true})
+    try{
+      assert.equal(snapshot.prepare('PRAGMA quick_check').get().quick_check,'ok')
+      assert.equal(snapshot.prepare('SELECT status FROM relay_batches WHERE id=?').get(id).status,'waiting')
+    }finally{snapshot.close()}
+    assert.equal(await verifyPending(project,id),token)
+    await api('todo',{project,action:'add',title:'After beta upgrade'})
+    const queued=await api('release',{action:'rollback',confirm:true,sha256:release.previousHash})
+    assert.equal(queued.queued,'rollback')
+    for(let i=0;i<160;i++){
+      if(!await fetch(origin+'/api/instance').catch(()=>null))break
+      await delay(500)
+    }
+    assert.equal(fileHash(installPath),initial.manifest.sha256)
+    await boot(initial,true)
+    await api('agents')
+    assert.equal(await verifyPending(project,id),token)
+    assert.ok((await api('state?project='+project)).todos.some(t=>t.title==='After beta upgrade'))
+    console.log('Per-user installer, versioned upgrade, database integrity, rollback and retained review OK')
+    return
+  }
   const file=join(data,'workbench.sqlite'), backup=join(data,'snapshot.sqlite')
   const db=new DatabaseSync(file)
   try { db.prepare('VACUUM INTO ?').run(backup) } finally { db.close() }

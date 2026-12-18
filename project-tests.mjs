@@ -10,6 +10,12 @@ const jestSuite = 'node ./node_modules/jest/bin/jest.js --runInBand --no-cache'
 const frameworkCommands = { vitest: vitestSuite, jest: jestSuite }
 const runFile = promisify(execFile)
 
+// Scope the opt-out to this step. A separate test node and parallel checks
+// still require complete evidence regardless of the writer's instructions.
+export function skipsStepTests(task) {
+  return /(?:不要|不用|无需|禁止|别|不)\s*(?:再\s*)?(?:(?:自己|亲自|自行)\s*)?(?:运行|执行|跑|调用)[^，。；\n]{0,15}(?:单测|测试|工具|终端|命令)|\b(?:do not|don't|skip)\s+(?:run(?:ning)?\s+)?(?:the\s+)?(?:tests?|tools?|terminal)\b/i.test(task)
+}
+
 export async function prepareIsolatedNpmTests(cwd, signal, progress) {
   if (!existsSync(join(cwd, 'package-lock.json')) || existsSync(join(cwd, 'node_modules'))) return
   if (spawnSync('git', ['check-ignore', '-q', '--', 'node_modules/'], { cwd, windowsHide: true, timeout: 3000 }).status !== 0) {

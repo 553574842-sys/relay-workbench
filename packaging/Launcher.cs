@@ -113,7 +113,6 @@ internal static class Launcher
     private static bool InstallBeta(string installed, string appDirectory, int port, string url, bool interactive)
     {
         string folder = Path.GetDirectoryName(installed);
-        Unpack(appDirectory);
         string data = Path.Combine(appDirectory, "data");
         string hash = Digest(Self);
         bool exists = File.Exists(installed);
@@ -122,6 +121,7 @@ internal static class Launcher
             BuildInfo.ReleaseVersion + "？\n程序位置：" + folder + "\n测试版数据单独保存在 " + data +
             "\n将创建开始菜单快捷方式。", "Relay Workbench Beta", MessageBoxButtons.OKCancel,
             MessageBoxIcon.Information) != DialogResult.OK) return false;
+        string runtime = Unpack(appDirectory);
         Directory.CreateDirectory(folder);
         if ((File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0)
             throw new IOException("安装目录不能是链接。");
@@ -135,7 +135,6 @@ internal static class Launcher
             }
             if (exists)
             {
-                string runtime = Unpack(appDirectory);
                 var start = new ProcessStartInfo(Path.Combine(runtime, "node.exe"), "beta-install.mjs")
                 {
                     UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true,
