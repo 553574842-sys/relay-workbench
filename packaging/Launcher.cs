@@ -130,7 +130,8 @@ internal static class Launcher
             if (HasListener(port))
             {
                 string identity = LocationHash(data);
-                IsWorkbench(url, identity, interactive);
+                if (IsWorkbench(url, identity, interactive))
+                    throw new IOException("检测到正在运行的相同版本，请先关闭测试版。");
                 if (HasListener(port)) throw new IOException("请先关闭测试版窗口，等待任务结束后重试。");
             }
             if (exists)

@@ -133,7 +133,7 @@ internal sealed class DesktopWindow : Form
         }
         catch (Exception error)
         {
-            if (!IsDisposed) MessageBox.Show(this, "无法打开桌面工作台。请检查 Microsoft Edge WebView2 Runtime。" +
+            if (!IsDisposed) MessageBox.Show(this, "无法打开桌面工作台。请安装或修复 Microsoft Edge WebView2 Runtime（Windows x64），然后重新打开工作台。\nhttps://developer.microsoft.com/microsoft-edge/webview2/" +
                 Environment.NewLine + error.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
             Close();
         }

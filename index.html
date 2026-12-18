@@ -725,7 +725,7 @@
       <p id="release-info" class="muted"></p>
       <p id="release-state" role="status" aria-live="polite"></p>
       <div class="actions" id="release-actions"></div>
-      <small>只从本项目 GitHub 发布页获取正式版。切换前备份数据库，关闭全部窗口且任务空闲后执行。下次启动沿用原项目数据。回退会关闭自动更新。</small>
+      <small><span id="release-channel">只从本项目 GitHub 发布页获取正式版。</span>切换前备份数据库，关闭全部窗口且任务空闲后执行。下次启动沿用原项目数据。回退会关闭自动更新。</small>
     </details>
     <details id="storage"><summary>版本与工作区占用</summary>
       <p class="muted">逐项核对后才能清理。待确认、失败、暂停和未归档的目录会保留。文件大小为逻辑值。</p>
@@ -1683,7 +1683,9 @@
     const currentConnection = element('p', caption + ' · ' + status)
     overview.append(currentConnection)
     if (agent.status === 'unverified') overview.append(element('p', '启动程序未通过版本检查。请在「安装与版本」中重新选择，原连接已保留。', 'muted'))
-    else if (agent.status === 'missing') overview.append(element('p', '请在「安装与版本」中安装，或将已安装的命令加入 PATH 后重启工作台。', 'muted'))
+    else if (agent.status === 'missing') overview.append(element('p', agent.agent === 'antigravity'
+      ? '需要 Antigravity 命令行程序 agy.exe。请在「安装与版本」查看安装指引，将 agy.exe 所在目录加入 PATH 后重启工作台。'
+      : '请在「安装与版本」中安装，或将已安装的命令加入 PATH 后重启工作台。', 'muted'))
     else if (state === 'unverified') overview.append(element('p', '已找到本机程序。首次使用请在对应 Agent 中登录，或沿用已有的模型配置。', 'muted'))
     if(state==='routine' && launcher.available) overview.append(element('p','例程 · '+connection.origin,'muted'))
     const prefix = route.label + ' · '
@@ -2212,6 +2214,7 @@
       const state=await api('release',request)
       if(token!==releaseRequest||!releasePanel.open)return
       if(!state.enabled){status.textContent='请从正式桌面程序打开版本管理。';return}
+      if(state.version.includes('-beta.'))get('release-channel').textContent='公开测试版只从本项目 GitHub 发布页获取更新的 Beta 版。'
       get('release-info').textContent='当前 '+state.version+' · 自动更新已'+(state.automatic?'开启':'关闭')+
         (state.candidate?' · 新版 '+state.candidate+' · 提交 '+state.source.slice(0,10):'')+
         (state.previous?' · 可回退至 '+state.previous:'')
