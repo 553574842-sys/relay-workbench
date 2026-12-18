@@ -11,7 +11,7 @@
 <div id="shell">
   <nav id="workspace" aria-label="项目">
     <div class="brand"><img class="mark" src="/assets/relay-logo.png" width="25" height="25" alt="">Relay Workbench</div>
-    <button id="new-task" type="button"><span aria-hidden="true">＋</span> 新任务</button>
+    <button id="new-task" type="button"><svg class="ui-icon" aria-hidden="true"><use href="/assets/workbench-icons.svg#compose"></use></svg>新任务</button>
     <button id="task-center-toggle" type="button" aria-controls="task-center" aria-haspopup="dialog">
       <svg class="ui-icon" aria-hidden="true"><use href="/assets/workbench-icons.svg#inbox"></use></svg>
       任务中心<small id="task-center-waiting" hidden></small>
@@ -38,33 +38,38 @@
   </nav>
   <main>
     <header class="topbar">
-      <button id="sidebar-toggle" type="button" aria-controls="workspace" aria-expanded="false">项目</button>
+      <button id="sidebar-toggle" class="icon-button" type="button" title="项目" aria-label="项目" aria-controls="workspace" aria-expanded="false"><svg class="ui-icon" aria-hidden="true"><use href="/assets/workbench-icons.svg#sidebar"></use></svg></button>
+      <button id="rail-toggle" class="icon-button" type="button" title="收起项目栏" aria-label="收起项目栏" aria-controls="workspace" aria-expanded="true"><svg class="ui-icon" aria-hidden="true"><use href="/assets/workbench-icons.svg#sidebar"></use></svg></button>
       <div class="top-project"><h1 id="project-title">工作台</h1></div>
+      <nav class="actions" id="project-tools" aria-label="项目视图" hidden>
+        <button id="open-conversation" class="secondary" type="button" aria-current="page">对话</button>
+        <button id="open-workflow-canvas" class="secondary" type="button">工作流</button>
+        <button id="open-history" class="secondary" type="button">项目记录</button>
+      </nav>
       <div class="top-actions">
         <button id="usage-help" class="icon-button" type="button" aria-label="怎么用" title="怎么用" aria-controls="usage-dialog" aria-haspopup="dialog"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="/assets/workbench-icons.svg#help"></use></svg></button>
-        <button id="quota-toggle" class="labeled-action" type="button" aria-controls="quota-dialog" aria-haspopup="dialog"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="/assets/workbench-icons.svg#quota"></use></svg><span>额度监控</span></button>
+        <button id="quota-toggle" class="labeled-action" type="button" title="额度监控" aria-controls="quota-dialog" aria-haspopup="dialog"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="/assets/workbench-icons.svg#quota"></use></svg><span>额度监控</span></button>
         <button id="todo-toggle" class="labeled-action" type="button" aria-controls="inspector" aria-expanded="false"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="/assets/workbench-icons.svg#tasks"></use></svg><span>待办</span><span id="todo-count" aria-live="polite">0</span></button>
       </div>
     </header>
-    <nav class="actions" id="project-tools" aria-label="项目视图" hidden>
-      <button id="open-conversation" class="secondary" type="button" aria-current="page">对话</button>
-      <button id="open-workflow-canvas" class="secondary" type="button">工作流</button>
-      <button id="open-history" class="secondary" type="button">项目记录</button>
-    </nav>
     <div id="conversation">
     <section id="current-relay" aria-label="当前接力" hidden></section>
     <section id="task-start" hidden>
       <h2>新任务</h2>
-      <button id="task-back" class="secondary" type="button" hidden>返回对话</button>
+      <button id="task-back" class="labeled-action" type="button" hidden><svg class="ui-icon" aria-hidden="true"><use href="/assets/workbench-icons.svg#back"></use></svg>返回对话</button>
     </section>
     <section id="chat" aria-label="对话">
       <div class="empty">
         <img class="mark" src="/assets/relay-logo.png" width="25" height="25" alt="">
         <h2>打开代码项目，给 AI 派活</h2>
         <p>打开项目文件夹后，就能在同一个对话里给 Codex、Claude Code 等工具派任务、看进度。</p>
-        <button class="primary" id="empty-open" type="button">打开项目</button>
+        <div class="actions">
+          <button class="primary labeled-action" id="empty-open" type="button"><svg class="ui-icon" aria-hidden="true"><use href="/assets/workbench-icons.svg#folder"></use></svg>打开项目</button>
+          <button class="labeled-action" id="empty-agents" type="button"><svg class="ui-icon" aria-hidden="true"><use href="/assets/workbench-icons.svg#settings"></use></svg>Agent 设置</button>
+        </div>
       </div>
     </section>
+    <button id="latest-message" class="icon-button" type="button" aria-label="回到最新消息" title="回到最新消息" aria-controls="chat" hidden><svg class="ui-icon" aria-hidden="true"><use href="/assets/workbench-icons.svg#send"></use></svg></button>
     <form id="composer">
       <div id="handoff" hidden>
         <div class="actions"><strong id="handoff-title"></strong><button type="button" id="clear-handoff">取消交接</button></div>
@@ -87,8 +92,8 @@
         <div class="actions compose-actions">
           <span id="compose-project" class="muted" hidden></span>
           <details id="agent-picker">
-            <summary><span id="agent-choice">选择 Agent</span></summary>
-            <div class="agent-options" aria-label="选择 Agent" role="group">
+            <summary><svg class="ui-icon" aria-hidden="true"><use href="/assets/workbench-icons.svg#at"></use></svg><span id="agent-choice">选择 Agent</span></summary>
+            <div id="agent-options" class="agent-options" aria-label="选择 Agent" role="group">
               <button type="button" data-agent="Codex" aria-pressed="false" disabled>@Codex</button>
               <button type="button" data-agent="Claude" aria-pressed="false" disabled>@Claude</button>
               <button type="button" data-agent="DSH" aria-pressed="false" disabled>@DSH</button>
@@ -97,16 +102,26 @@
               <button type="button" data-agent="Midjourney" aria-pressed="false" disabled>@Midjourney · 手动导入</button>
             </div>
           </details>
-          <select id="mode" aria-label="执行权限" disabled>
-            <option value="review">只读审查</option>
-            <option value="write">允许修改</option>
-          </select>
+          <div class="mode-control">
+            <svg class="ui-icon" aria-hidden="true"><use href="/assets/workbench-icons.svg#eye"></use></svg>
+            <select id="mode" aria-label="执行权限" disabled>
+              <option value="review">只读审查</option>
+              <option value="write">允许修改</option>
+            </select>
+          </div>
+          <span id="send-hint" aria-hidden="true"></span>
           <button id="send" class="primary icon-button" type="submit" aria-label="发送" title="发送 · Ctrl+Enter" disabled><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="/assets/workbench-icons.svg#send"></use></svg></button>
         </div>
         <div id="agent-dispatch" class="actions" hidden>
           <p id="agent-dispatch-text" class="muted" role="status"></p>
           <button id="agent-dispatch-setup" class="secondary" type="button">查看 Agent 设置</button>
         </div>
+      </div>
+      <div id="draft-actions" role="group" aria-label="填入任务草稿" hidden>
+        <button type="button" data-draft="read"><svg class="ui-icon" aria-hidden="true"><use href="/assets/workbench-icons.svg#book"></use></svg>了解项目</button>
+        <button type="button" data-draft="review"><svg class="ui-icon" aria-hidden="true"><use href="/assets/workbench-icons.svg#inspect"></use></svg>审查改动</button>
+        <button type="button" data-draft="test"><svg class="ui-icon" aria-hidden="true"><use href="/assets/workbench-icons.svg#run"></use></svg>运行测试</button>
+        <button type="button" data-draft="relay"><svg class="ui-icon" aria-hidden="true"><use href="/assets/workbench-icons.svg#route"></use></svg>多 Agent 接力</button>
       </div>
     </form>
     </div>
@@ -617,6 +632,9 @@
     <input id="task-center-search" type="search" aria-label="搜索项目、任务或编号" placeholder="搜索项目、任务或编号" autocomplete="off" autofocus>
     <button id="task-center-close" class="icon-button" type="button" aria-label="关闭任务中心">×</button>
   </div>
+  <div id="task-center-filters" role="group" aria-label="任务状态"></div>
+  <p id="task-center-message" class="muted" role="status"></p>
+  <div id="task-center-list" aria-label="全部项目的任务"></div>
   <details id="project-resources">
     <summary>当前项目的 Agent 资源</summary>
     <div class="actions">
@@ -628,9 +646,6 @@
     <div id="resource-rows"></div>
     <small>只统计当前项目由工作台启动的 Agent 主进程。每轮结束释放进程，休眠会清理建议缓存并停止生成建议。再次派活时自动唤醒，沿用匹配的会话。</small>
   </details>
-  <div id="task-center-filters" role="group" aria-label="任务状态"></div>
-  <p id="task-center-message" class="muted" role="status"></p>
-  <div id="task-center-list" aria-label="全部项目的任务"></div>
 </dialog>
 <dialog id="external-task-dialog" aria-labelledby="external-task-title">
   <div class="section-bar">
@@ -830,7 +845,29 @@
       .then(result => { refresh(); return result })
       .catch(error => { get(errorTarget).textContent = error.message; return null })
   }
-  function scrollBottom() { get('chat').scrollTop = get('chat').scrollHeight }
+  const messages = get('chat')
+  let followingLatest = true
+  let chatWidth, chatHeight
+  function updateScrollState() {
+    if (!messages.clientHeight) return
+    // A window resize can fire a scroll event before the ResizeObserver callback.
+    if (followingLatest && (chatWidth !== messages.clientWidth || chatHeight !== messages.clientHeight)) {
+      messages.scrollTop = messages.scrollHeight
+    }
+    chatWidth = messages.clientWidth
+    chatHeight = messages.clientHeight
+    const distance = messages.scrollHeight - messages.scrollTop - messages.clientHeight
+    followingLatest = distance < 75
+    messages.classList.toggle('scrolled', messages.scrollTop > 12)
+    get('latest-message').hidden = !project || distance < 100 || messages.clientHeight < 100
+  }
+  function scrollBottom() {
+    messages.scrollTop = messages.scrollHeight
+    updateScrollState()
+  }
+  get('latest-message').onclick = scrollBottom
+  messages.addEventListener('scroll',updateScrollState,{passive:true})
+  new ResizeObserver(updateScrollState).observe(messages)
   function projectName(cwd) { return cwd.split(/[\\/]/).filter(Boolean).at(-1) || cwd }
   function highlightProject() {
     for (const node of get('projects').querySelectorAll('.project-item')) {
@@ -1148,6 +1185,20 @@
     if (visible) hidePanel()
     showNavigation(visible)
   }
+  function setRail(collapsed) {
+    const label = collapsed ? '展开项目栏' : '收起项目栏'
+    get('shell').classList.toggle('rail-closed', collapsed)
+    const toggle = get('rail-toggle')
+    toggle.setAttribute('aria-expanded', String(!collapsed))
+    toggle.setAttribute('aria-label',label)
+    toggle.title = label
+  }
+  try { setRail(localStorage.getItem('relay:rail-collapsed') === '1') } catch {}
+  get('rail-toggle').onclick = () => {
+    const collapsed = !get('shell').classList.contains('rail-closed')
+    setRail(collapsed)
+    try { localStorage.setItem('relay:rail-collapsed', collapsed ? '1' : '0') } catch {}
+  }
   get('close-panel').onclick = () => hidePanel(true)
   get('todo-back').onclick = returnToTodo
   document.addEventListener('keydown', event => {
@@ -1214,6 +1265,7 @@
   async function selectProject(item, { restoreRecords = true } = {}) {
     if (project?.id === item.id) { showNavigation(false); return }
     if (!closeWorkflowPage()) return
+    closeMention()
     rememberProjectView()
     closeGitReview()
     closeRecords()
@@ -1244,7 +1296,7 @@
     get('todo-name').disabled = false
     get('add-todo').disabled = false
     get('mode').disabled = false
-    document.querySelectorAll('[data-agent]').forEach(node => { node.disabled = false })
+    agentOptions.forEach(node => { node.disabled = false })
     get('send').disabled = true
     get('chat').replaceChildren()
     renderCurrentRelay([])
@@ -1265,7 +1317,11 @@
       const node = button(null, () => selectProject(item), 'project-item')
       node.title = item.cwd
       node.dataset.id = item.id
-      const icon = element('span', null, 'folder-icon')
+      const icon = document.createElementNS('http://www.w3.org/2000/svg','svg')
+      icon.setAttribute('class','ui-icon')
+      const use = document.createElementNS(icon.namespaceURI, 'use')
+      use.setAttribute('href','/assets/workbench-icons.svg#folder')
+      icon.append(use)
       icon.setAttribute('aria-hidden', 'true')
       node.append(icon, element('span', projectName(item.cwd)))
       return node
@@ -1990,6 +2046,7 @@
     workbenchSettings = { ...preferenceDefaults, ...value }
     document.documentElement.style.setProperty('--chat-size',workbenchSettings.chatSize+'px')
     get('send').title = workbenchSettings.sendKey === 'enter' ? '发送 · Enter' : '发送 · Ctrl+Enter'
+    get('send-hint').textContent = workbenchSettings.sendKey === 'enter' ? 'Enter' : 'Ctrl + Enter'
     window.dispatchEvent(new Event('relay-tool-settings'))
     if (suggestionsChanged) refreshSuggestion()
     if (!get('message').value.trim() && !handoff && !composerModeChosen) {
@@ -2325,12 +2382,38 @@
   get('verify-agents').onclick = () => { closeAgentMore(); void verifyAgentConnections() }
   get('open-folder').onclick = openFolder
   get('empty-open').onclick = openFolder
+  get('empty-agents').onclick = () => openAgentSetup()
   function renderTaskStart() {
     const show = Boolean(project && (newTaskOpen || (current && !current.runs.length && !current.relays.length)))
     get('conversation').dataset.taskStart = String(show)
     get('task-start').hidden = !show
     get('task-back').hidden = !newTaskOpen || !current || (!current.runs.length && !current.relays.length)
     get('compose-project').hidden = !show
+    renderDraftActions()
+  }
+  function renderDraftActions() {
+    const value = get('message').value.trim()
+    const agent = mentionedAgent(value)
+    const eligible = !value || (['codex','claude','dsh','antigravity'].includes(agent) && !value.replace(mentionPrefix,''))
+    get('draft-actions').hidden = get('task-start').hidden || !!handoff || !eligible
+  }
+  get('draft-actions').onclick = event => {
+    const button = event.target.closest('[data-draft]')
+    if (!button || !project || sending) return
+    renderDraftActions()
+    if (get('draft-actions').hidden) return
+    const input = get('message')
+    const first = input.value.trim() || '@Codex'
+    const second = mentionedAgent(first) === 'claude' ? '@Codex' : '@Claude'
+    const drafts = {
+      read:'请梳理项目的目录结构、主要功能和启动方式。',
+      review:'请审查当前改动，按影响列出问题和对应的文件位置。',
+      test:'请运行完整测试，汇总通过数量、失败用例和日志。',
+      relay:'请梳理项目的主要模块和入口 → ' + second + ' 根据上一棒的分析，列出最需要补充测试的地方。'
+    }
+    input.value = first + ' ' + drafts[button.dataset.draft]
+    input.focus()
+    input.dispatchEvent(new Event('input',{bubbles:true}))
   }
   function returnToConversation() {
     newTaskOpen = false
@@ -4153,7 +4236,13 @@
     head.append(element('span', awaitingReview ? '等你确认应用' : relay.resume?.gate?.image?'等待导入图片':relay.resume?.gate?'等待人工审批':relayStatuses[relay.status], 'current-relay-status'),
       element('small', '接力 #' + relay.id))
     const card = element('div', null, 'current-relay-card')
-    card.append(head, element('strong', relay.name || '接力进度'))
+    card.dataset.status = relay.status
+    const title = element('strong',relay.name || '接力进度')
+    card.append(head)
+    if (awaitingReview) {
+      card.classList.add('review-ready')
+      head.insertBefore(title,head.lastElementChild)
+    } else card.append(title)
     const details = [relay.parallel && '并行审查', relay.attempt && '返工 ' + relay.attempt + ' 次',
       relay.parallel && awaitingReview && '两份完整测试已通过'].filter(Boolean)
     if (details.length) card.append(element('p', details.join(' · '), 'muted'))
@@ -4721,6 +4810,7 @@
       }
       refreshSuggestion()
       if (nearBottom) scrollBottom()
+      else updateScrollState()
     } catch (error) {
       get('status').textContent = error.message
     } finally {
@@ -4729,26 +4819,104 @@
     }
   }
 
+  const agentPicker = get('agent-picker')
+  const agentOptions = [...get('agent-options').querySelectorAll('button')]
+  let mentionMatch
+  function clearMention() {
+    mentionMatch = undefined
+    for (const option of agentOptions) {
+      option.hidden = false
+      option.classList.remove('highlight')
+    }
+    get('message').removeAttribute('aria-activedescendant')
+  }
+  function closeMention() {
+    agentPicker.open = false
+    clearMention()
+  }
+  function markOption(option) {
+    for(const item of agentOptions) item.classList.toggle('highlight', item === option)
+    mentionMatch = option
+    get('message').setAttribute('aria-activedescendant',option.id)
+    const menu = get('agent-options')
+    const top = option.offsetTop - menu.scrollTop
+    if (top < 0) menu.scrollTop += top
+    else if (top + option.offsetHeight > menu.clientHeight) menu.scrollTop += top + option.offsetHeight - menu.clientHeight
+  }
+  // Match only the agent at the end of a draft or relay, never an email in the task.
+  function trailingMention(value) {
+    return /(?:^|[-=]>|→|[，,；;。、\n]|然后|接着|再|最后)\s*(?:让\s*)?@([a-z]*)$/i.exec(value)
+  }
+  function matchMention() {
+    const message = get('message')
+    const prefix = trailingMention(message.value)
+    if (!prefix || !project || document.activeElement !== message || message.selectionStart !== message.value.length) {
+      if (mentionMatch) closeMention()
+      return
+    }
+    const available = agentOptions.filter(item => {
+      item.hidden = !item.dataset.agent.toLowerCase().startsWith(prefix[1].toLowerCase())
+      return !item.hidden
+    })
+    if (!available.length) return closeMention()
+    agentPicker.open = true
+    positionAgentPicker()
+    markOption(available[0])
+  }
+  function positionAgentPicker() {
+    const box = get('message').closest('.compose-box')
+    const rect = box.getBoundingClientRect()
+    const bounds = get('conversation').getBoundingClientRect()
+    const above = rect.top - bounds.top
+    const below = above < 244 && bounds.bottom - rect.bottom > above
+    agentPicker.classList.toggle('below',below)
+    const menu = get('agent-options')
+    menu.style.maxHeight = Math.max(68,(below ? bounds.bottom - rect.bottom : above)-14) + 'px'
+    menu.style.left = Math.max(0,Math.min(agentPicker.offsetLeft,box.clientWidth-menu.offsetWidth)) + 'px'
+  }
+  agentPicker.ontoggle = () => agentPicker.open ? positionAgentPicker() : clearMention()
+  new ResizeObserver(() => {
+    if (agentPicker.open) positionAgentPicker()
+  }).observe(get('conversation'))
   function mention(name) {
     const input = get('message')
-    input.value = '@' + name + ' ' + input.value.replace(mentionPrefix, '')
+    const tail = trailingMention(input.value)
+    const token = '@' + name + ' '
+    const replaceTail = tail && agentOptions.some(item => item.dataset.agent.toLowerCase().startsWith(tail[1].toLowerCase()))
+    input.value = replaceTail ? input.value.slice(0,-1-tail[1].length) + token : token + input.value.trimStart().replace(mentionPrefix, '')
+    closeMention()
     syncComposer()
-    get('agent-picker').open = false
     input.focus()
   }
-  document.querySelectorAll('[data-agent]').forEach(item => {
+  agentOptions.forEach(item => {
+    item.id = 'mention-' + item.dataset.agent
     item.onclick = () => mention(item.dataset.agent)
   })
+  get('message').setAttribute('aria-controls','agent-options')
+  get('message').setAttribute('aria-autocomplete','list')
+  get('message').addEventListener('keydown', event => {
+    if (!mentionMatch || !agentPicker.open || event.isComposing || event.keyCode === 229) return
+    if (['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return closeMention()
+    if (event.shiftKey || event.altKey || ((event.ctrlKey || event.metaKey) && event.key !== 'Enter') ||
+        !['ArrowDown','ArrowUp','Enter','Tab','Escape'].includes(event.key)) return
+    event.stopImmediatePropagation()
+    event.preventDefault()
+    if (event.key === 'Escape') return closeMention()
+    if (event.key === 'Enter' || event.key === 'Tab') return mention(mentionMatch.dataset.agent)
+    const options = agentOptions.filter(item => !item.hidden)
+    markOption(options[(options.indexOf(mentionMatch) + (event.key === 'ArrowDown'?1:-1) + options.length) % options.length])
+  },true)
   get('agent-picker').querySelector('summary').onclick = event => {
     if (!project) event.preventDefault()
   }
   document.addEventListener('pointerdown', event => {
     const picker = get('agent-picker')
-    if (picker.open && !picker.contains(event.target)) picker.open = false
+    if (picker.open && !picker.contains(event.target)) closeMention()
   })
   get('agent-picker').onkeydown = event => {
     if (event.key === 'Escape') {
-      get('agent-picker').open = false
+      event.stopPropagation()
+      closeMention()
       get('agent-picker').querySelector('summary').focus()
     }
   }
@@ -4782,9 +4950,10 @@
   }
 
   function syncComposer() {
+    renderDraftActions()
     const target = mentionedAgent(get('message').value)
     get('agent-choice').textContent = target==='midjourney'?'Midjourney · 手动导入':labels[target] || '选择 Agent'
-    document.querySelectorAll('[data-agent]').forEach(node => {
+    agentOptions.forEach(node => {
       node.setAttribute('aria-pressed', String(target === node.dataset.agent.toLowerCase()))
     })
     const mode = get('mode')
@@ -4792,6 +4961,7 @@
     mode.querySelector('option[value="write"]').disabled = readOnly
     if (readOnly) mode.value = 'review'
     mode.dataset.write = String(mode.value === 'write')
+    get('mode').parentElement.querySelector('use').setAttribute('href','/assets/workbench-icons.svg#' + (mode.value === 'write' ? 'compose' : 'eye'))
     if(handoff?.context) updateHandoffPreview()
     renderAgentDispatch()
     refreshSuggestion()
@@ -4865,6 +5035,7 @@
   get('message').oninput = () => {
     if(!get('message').value && !handoff)adoptedDraft=undefined
     syncComposer()
+    matchMention()
   }
   get('message').onfocus = () => { void readAgentSettings().catch(() => {}) }
   get('mode').onchange = () => { composerModeChosen = true; syncComposer() }
