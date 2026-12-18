@@ -3,7 +3,9 @@ import {readFileSync} from 'node:fs'
 
 export const repository='553574842-sys/relay-workbench'
 const latest='https://api.github.com/repos/'+repository+'/releases/latest'
-const versionPattern=/^v(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$/
+const previews='https://api.github.com/repos/'+repository+'/releases?per_page=30'
+const versionPattern=/^v(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})(?:-beta\.([1-9]\d{0,5}))?$/
+export const betaVersion=tag=>typeof tag==='string' && Boolean(versionPattern.exec(tag)?.[4])
 const sha=/^[a-f0-9]{64}$/
 const commit=/^[a-f0-9]{40}$/
 export const hash=bytes=>createHash('sha256').update(bytes).digest('hex')
@@ -12,7 +14,7 @@ export function newer(candidate,installed){
   const parse=tag=>{
     const match=versionPattern.exec(tag)
     if(!match)throw Error('无法识别版本号。')
-    return match.slice(1).map(Number)
+    return [...match.slice(1,4).map(Number),match[4]?Number(match[4]):Infinity]
   }
   const a=parse(candidate),b=parse(installed)
   const pos=a.findIndex((part,i)=>part!==b[i])
@@ -21,7 +23,7 @@ export function newer(candidate,installed){
 
 async function download(url,limit,expected,request) {
   const response=await request(url,{signal:AbortSignal.timeout(limit>1000000?150000:15000),
-    credentials:'omit',headers:{'User-Agent':'RelayWorkbench-Updater','Accept':url===latest?'application/vnd.github+json':'application/octet-stream'}})
+    credentials:'omit',headers:{'User-Agent':'RelayWorkbench-Updater','Accept':url===latest||url===previews?'application/vnd.github+json':'application/octet-stream'}})
   if(url===latest&&response.status===404)return null
   if(!response.ok)throw Error('GitHub 发布通道返回 HTTP '+response.status+'。')
   const chunks=[]
@@ -48,10 +50,15 @@ function asset(release,name,max){
 
 export function releaseChannel(request=fetch) {
   async function check(current) {
-    const data=await download(latest,1024*1024,null,request)
+    const beta=betaVersion(current)
+    const data=await download(beta?previews:latest,1024*1024,null,request)
     if(!data)return null
-    const release=JSON.parse(data)
-    if(release.draft||release.prerelease||!newer(release.tag_name,current))return null
+    const feed=JSON.parse(data)
+    // These editions use separate profiles. Never migrate channels implicitly.
+    const release=beta ? feed.reduce((best,r)=>!r.draft&&r.prerelease===true&&betaVersion(r.tag_name)
+      &&newer(r.tag_name,best?.tag_name||current)?r:best,null) : feed
+    if(!release||release.draft||Boolean(release.prerelease)!==beta||betaVersion(release.tag_name)!==beta||
+      !newer(release.tag_name,current))return null
     const binary=asset(release,'RelayWorkbench.exe',200*1024*1024)
     const proof=asset(release,'release.json',8192)
     const manifest=JSON.parse(await download(proof.url,proof.size,proof.sha256,request))

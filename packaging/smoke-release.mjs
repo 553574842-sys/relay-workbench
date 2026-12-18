@@ -88,7 +88,7 @@ function sampleProject(){
   git('-c','user.name=Relay Test','-c','user.email=fixture@example.test','commit','-qm','Smoke')
 }
 async function smokeRelay(project){
-  const agentRows=await api('agents/scan',{})
+  const agentRows=await api(running===current?'agents':'agents/scan',running===current?undefined:{})
   for(const name of ['codex','claude','dsh','antigravity']){
     const row=agentRows.find(r=>r.agent===name)
     assert.equal(row.status,'configured')

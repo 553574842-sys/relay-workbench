@@ -3,7 +3,16 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { codexStoreUpdate, nativeRelease, probeAgentLaunchers, createAgentInstaller } from './agent-launchers.mjs'
+import { codexStoreUpdate, nativeRelease, probeAgentLaunchers, createAgentInstaller, launcherVersion } from './agent-launchers.mjs'
+
+test('version probes accept supported banners and avoid binding another agent',()=>{
+  assert.equal(launcherVersion('codex','Warning\ncodex-cli 0.178.0-alpha.5'),'0.178.0-alpha.5')
+  assert.equal(launcherVersion('claude','2.1.136 (Claude Code)'),'2.1.136')
+  assert.equal(launcherVersion('antigravity','agy v1.5.14'),'1.5.14')
+  assert.equal(launcherVersion('dsh','dsh 0.2.1-rc.2'),'0.2.1-rc.2')
+  assert.equal(launcherVersion('codex','claude 2.1.136'),null)
+  assert.equal(launcherVersion('codex','codex-cli 2.1.136oops'),null)
+})
 import {readInstallStatus} from './packaging/installed-agents.mjs'
 
 test('lost installer status responses retry the same read but never replay an install or ignore an explicit failure',async()=>{

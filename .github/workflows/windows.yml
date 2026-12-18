@@ -96,8 +96,10 @@ jobs:
         run: |
           $tag=$env:GITHUB_REF_NAME
           $manifest=Get-Content -Raw -LiteralPath portable/release.json | ConvertFrom-Json
-          if ($tag -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+$' -or $manifest.version -cne $tag -or $manifest.commit -ne $env:GITHUB_SHA -or !$manifest.portable) { throw 'Release tag mismatch' }
+          if ($tag -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-beta\.[1-9][0-9]*)?$' -or $manifest.version -cne $tag -or $manifest.commit -ne $env:GITHUB_SHA -or !$manifest.portable) { throw 'Release tag mismatch' }
           if ((Get-FileHash -LiteralPath portable/RelayWorkbench.exe).Hash -ne $manifest.sha256) { throw 'Package hash mismatch' }
-          gh release create $tag portable/RelayWorkbench.exe portable/release.json portable/LICENSE portable/THIRD_PARTY_NOTICES.md --repo $env:GITHUB_REPOSITORY --verify-tag --draft --title "Relay Workbench $tag" --notes "Windows x64 · $($manifest.commit) · SHA-256 $($manifest.sha256)"
+          $flags=@()
+          if ($tag.Contains('-beta.')) { $flags=@('--prerelease','--latest=false') }
+          gh release create $tag portable/RelayWorkbench.exe portable/release.json portable/LICENSE portable/THIRD_PARTY_NOTICES.md --repo $env:GITHUB_REPOSITORY --verify-tag --draft @flags --title "Relay Workbench $tag" --notes "Windows x64 · $($manifest.commit) · SHA-256 $($manifest.sha256)"
           if ($LASTEXITCODE) { throw 'Draft release failed' }
           gh release edit $tag --repo $env:GITHUB_REPOSITORY --draft=false

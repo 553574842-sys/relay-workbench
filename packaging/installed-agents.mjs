@@ -57,7 +57,7 @@ export async function readInstallStatus(api,agent,id) {
 
 export async function verifyInstalledAgents({data,env,api,restart}) {
   const names=['codex','claude','dsh','antigravity']
-  const initial=await api('agents/scan',{})
+  const initial=await api('agents')
   for(const name of names)assert.equal(initial.find(r=>r.agent===name)?.status,'missing',name+' already present')
   console.log('Empty profile: no launchers, no overrides, no system Node on PATH')
   const agySource=resolve(process.env.RUNNER_TEMP,'relay-agy.exe')
@@ -102,7 +102,6 @@ export async function verifyInstalledAgents({data,env,api,restart}) {
       assert.ok(row.capabilities && row.contextProfile)
     }
   }
-  check(await api('agents/scan',{}))
   await restart()
   check(await api('agents'))
   check(await api('agents/scan',{}))

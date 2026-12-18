@@ -1,7 +1,7 @@
 import {basename,dirname,join,resolve} from 'node:path'
 import {copyFileSync,constants,existsSync,lstatSync,mkdirSync,readFileSync,renameSync,unlinkSync,writeFileSync} from 'node:fs'
 import {randomUUID} from 'node:crypto'
-import {newer,releaseChannel,fileHash,hash} from './release-channel.mjs'
+import {newer,releaseChannel,fileHash,hash,betaVersion} from './release-channel.mjs'
 
 const digest=/^[a-f0-9]{64}$/
 const databaseBusy=error=>error.code==='ERR_SQLITE_ERROR' && [5,6].includes(error.errcode & 255)
@@ -76,7 +76,7 @@ export function createUpdater({db,dataDir,installed,channel=releaseChannel(),now
       const release=await channel.check(version)
       state.checked=now()
       if(!release) { state.message='未发现可安装的更高版本。';return }
-      if(!newer(release.version,version)||!digest.test(release.bundle)||!digest.test(release.sha256)||
+      if(betaVersion(release.version)!==betaVersion(version)||!newer(release.version,version)||!digest.test(release.bundle)||!digest.test(release.sha256)||
           !/^[0-9a-f]{40}$/.test(release.commit)) throw Error('发布版本信息无效。')
       const bytes=await channel.fetchPackage(release)
       if(bytes.length!==release.size||hash(bytes)!==release.sha256||bytes[0]!==77||bytes[1]!==90)throw Error('安装包校验失败。')

@@ -13,18 +13,24 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("Relay Workbench")]
 [assembly: AssemblyProduct("Relay Workbench")]
-[assembly: AssemblyVersion("1.2.0.0")]
 
 internal static class Launcher
 {
+    private static readonly bool Beta = BuildInfo.ReleaseVersion.Contains("-beta.");
+    private static readonly string Local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+    private static readonly string Self = Path.GetFullPath(Assembly.GetExecutingAssembly().Location);
     [STAThread]
     private static int Main(string[] args)
     {
         bool openWindow = Array.IndexOf(args, "--no-open") < 0;
-        string appDirectory = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RelayWorkbench");
+        string appDirectory = Path.Combine(Local, Beta ? "RelayWorkbenchBeta" : "RelayWorkbench");
         try
         {
+            string installed = Path.Combine(Local, "Programs", "RelayWorkbenchBeta", "RelayWorkbench.exe");
+            bool install = Beta && (openWindow || Array.IndexOf(args, "--install") >= 0)
+                && !String.Equals(installed, Self, StringComparison.OrdinalIgnoreCase)
+                && String.IsNullOrEmpty(Environment.GetEnvironmentVariable("WORKBENCH_DATA"))
+                && String.IsNullOrEmpty(Environment.GetEnvironmentVariable("WORKBENCH_PORT"));
             int port = WorkbenchPort();
             string url = "http://127.0.0.1:" + port;
             using (var startup = new Mutex(false, @"Local\RelayWorkbench." + port))
@@ -33,8 +39,25 @@ internal static class Launcher
                 try { acquired = startup.WaitOne(TimeSpan.FromSeconds(60)); }
                 catch (AbandonedMutexException) { acquired = true; }
                 if (!acquired) throw new InvalidOperationException("等待工作台启动超时。");
-                try { EnsureServer(appDirectory, url, port, openWindow); }
+                try
+                {
+                    if (install)
+                    {
+                        if (!InstallBeta(installed, appDirectory, port, url, openWindow)) return 0;
+                    }
+                    else EnsureServer(appDirectory, url, port, openWindow);
+                }
                 finally { startup.ReleaseMutex(); }
+            }
+            if (install)
+            {
+                using (var child = Process.Start(new ProcessStartInfo(installed, openWindow ? "" : "--no-open")
+                    { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(installed) }))
+                {
+                    if (openWindow) return 0;
+                    child.WaitForExit();
+                    return child.ExitCode;
+                }
             }
             if (openWindow) OpenDesktop(url, Unpack(appDirectory), appDirectory);
             return 0;
@@ -70,7 +93,7 @@ internal static class Launcher
     private static int WorkbenchPort()
     {
         string configured = Environment.GetEnvironmentVariable("WORKBENCH_PORT");
-        if (String.IsNullOrEmpty(configured)) return 8739;
+        if (String.IsNullOrEmpty(configured)) return Beta ? 18739 : 8739;
         int port;
         if (!Int32.TryParse(configured, NumberStyles.None, CultureInfo.InvariantCulture, out port)
             || port < 1 || port > 65535)
@@ -78,13 +101,95 @@ internal static class Launcher
         return port;
     }
 
+    private static string Digest(string file)
+    {
+        using (var sha = SHA256.Create())
+        using (var stream = File.OpenRead(file))
+            return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
+    }
+
+    // The downloaded EXE is also the per-user installer. It never accepts a
+    // destination, patch URL or executable supplied by a web request.
+    private static bool InstallBeta(string installed, string appDirectory, int port, string url, bool interactive)
+    {
+        string folder = Path.GetDirectoryName(installed);
+        Unpack(appDirectory);
+        string data = Path.Combine(appDirectory, "data");
+        string hash = Digest(Self);
+        bool exists = File.Exists(installed);
+        bool same = exists && Digest(installed) == hash;
+        if (!same && interactive && MessageBox.Show((exists ? "更新到 " : "安装 ") + "Relay Workbench " +
+            BuildInfo.ReleaseVersion + "？\n程序位置：" + folder + "\n测试版数据单独保存在 " + data +
+            "\n将创建开始菜单快捷方式。", "Relay Workbench Beta", MessageBoxButtons.OKCancel,
+            MessageBoxIcon.Information) != DialogResult.OK) return false;
+        Directory.CreateDirectory(folder);
+        if ((File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0)
+            throw new IOException("安装目录不能是链接。");
+        if (!same)
+        {
+            if (HasListener(port))
+            {
+                string identity = LocationHash(data);
+                IsWorkbench(url, identity, interactive);
+                if (HasListener(port)) throw new IOException("请先关闭测试版窗口，等待任务结束后重试。");
+            }
+            if (exists)
+            {
+                string runtime = Unpack(appDirectory);
+                var start = new ProcessStartInfo(Path.Combine(runtime, "node.exe"), "beta-install.mjs")
+                {
+                    UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true,
+                    StandardOutputEncoding = Encoding.UTF8, WorkingDirectory = Path.Combine(runtime, "workbench")
+                };
+                start.EnvironmentVariables["RELAY_BETA_EXE"] = installed;
+                start.EnvironmentVariables["RELAY_BETA_DATA"] = data;
+                start.EnvironmentVariables["RELAY_BETA_ROOT"] = Path.Combine(appDirectory, "updates", LocationHash(installed));
+                start.EnvironmentVariables["RELAY_BETA_PACKAGE"] = Self;
+                start.EnvironmentVariables["RELAY_BETA_SHA"] = hash;
+                start.EnvironmentVariables["RELAY_BETA_COMMIT"] = BuildInfo.SourceVersion;
+                using (var helper = Process.Start(start))
+                {
+                    string result = helper.StandardOutput.ReadToEnd();
+                    helper.WaitForExit();
+                    if (helper.ExitCode != 0) throw new IOException("更新未完成。" + result);
+                }
+            }
+            else
+            {
+                string stage = Path.Combine(folder, Guid.NewGuid().ToString("N") + ".tmp");
+                try
+                {
+                    File.Copy(Self, stage);
+                    if (Digest(stage) != hash) throw new IOException("安装包复制校验失败。");
+                    File.Move(stage, installed);
+                }
+                finally { if (File.Exists(stage)) File.Delete(stage); }
+            }
+        }
+        string link = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Relay Workbench Beta.lnk");
+        Directory.CreateDirectory(Path.GetDirectoryName(link));
+        dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell", true));
+        dynamic shortcut = shell.CreateShortcut(link);
+        if (File.Exists(link) && !String.Equals((string)shortcut.TargetPath, installed, StringComparison.OrdinalIgnoreCase))
+            throw new IOException("已有同名快捷方式指向其他程序，已保留。请直接打开 " + installed);
+        shortcut.TargetPath = installed;
+        shortcut.Arguments = "";
+        shortcut.WorkingDirectory = folder;
+        shortcut.IconLocation = installed + ",0";
+        shortcut.Save();
+        return true;
+    }
+
+    private static string LocationHash(string path)
+    {
+        using (var sha = SHA256.Create())
+            return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(path.ToUpperInvariant()))).Replace("-", "").ToLowerInvariant();
+    }
+
     private static void EnsureServer(string appDirectory, string url, int port, bool interactive)
     {
-        string exe = Path.GetFullPath(Assembly.GetExecutingAssembly().Location);
-        string location;
-        using (var sha = SHA256.Create())
-            location = BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(exe.ToUpperInvariant()))).Replace("-", "").ToLowerInvariant();
-        string updates = Path.Combine(appDirectory, "updates", location);
+        string exe = Self;
+        string updates = Path.Combine(appDirectory, "updates", LocationHash(exe));
         string binding = Path.Combine(updates, "data-location.txt");
         string data = Environment.GetEnvironmentVariable("WORKBENCH_DATA");
         bool bind = String.IsNullOrEmpty(data);
@@ -220,8 +325,12 @@ internal static class Launcher
         {
             string root = Path.GetFullPath(staging) + Path.DirectorySeparatorChar;
             using (Stream bundle = Assembly.GetExecutingAssembly().GetManifestResourceStream("WorkbenchBundle"))
-            using (var zip = new ZipArchive(bundle, ZipArchiveMode.Read))
             {
+                using (var sha = SHA256.Create())
+                    if (BitConverter.ToString(sha.ComputeHash(bundle)).Replace("-", "").ToLowerInvariant() != BuildInfo.BundleHash)
+                        throw new InvalidDataException("安装包已损坏，请重新下载。");
+                bundle.Position = 0;
+                using (var zip = new ZipArchive(bundle, ZipArchiveMode.Read))
                 foreach (ZipArchiveEntry entry in zip.Entries)
                 {
                     string file = Path.GetFullPath(Path.Combine(root, entry.FullName));

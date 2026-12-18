@@ -1682,6 +1682,9 @@
     const overview = element('div', null, 'agent-setting-overview')
     const currentConnection = element('p', caption + ' · ' + status)
     overview.append(currentConnection)
+    if (agent.status === 'unverified') overview.append(element('p', '启动程序未通过版本检查。请在「安装与版本」中重新选择，原连接已保留。', 'muted'))
+    else if (agent.status === 'missing') overview.append(element('p', '请在「安装与版本」中安装，或将已安装的命令加入 PATH 后重启工作台。', 'muted'))
+    else if (state === 'unverified') overview.append(element('p', '已找到本机程序。首次使用请在对应 Agent 中登录，或沿用已有的模型配置。', 'muted'))
     if(state==='routine' && launcher.available) overview.append(element('p','例程 · '+connection.origin,'muted'))
     const prefix = route.label + ' · '
     const message = connection.message || ''

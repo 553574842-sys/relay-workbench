@@ -15,6 +15,26 @@ const commit='c'.repeat(40)
 const bundle='a'.repeat(64)
 const info={schema:1,platform:'win-x64',version,commit,bundle,portable:true,sha256:hash(newerExe)}
 const github='https://github.com/'+repository+'/releases/download/'+version+'/'
+test('beta checks only published beta assets, orders numbers correctly and rejects damaged packages',async()=>{
+  const tag='v1.3.0-beta.10',root='https://github.com/'+repository+'/releases/download/'+tag+'/'
+  const files={'release.json':Buffer.from(JSON.stringify({...info,version:tag})),'RelayWorkbench.exe':newerExe}
+  const assets=Object.entries(files).map(([name,bytes])=>({name,size:bytes.length,state:'uploaded',digest:'sha256:'+hash(bytes),browser_download_url:root+name}))
+  const feed=[{tag_name:'v2.0.0',prerelease:false},{tag_name:'v2.0.1-beta.1',prerelease:true,draft:true},
+    {tag_name:'v2.0.0-rc.1',prerelease:true},{tag_name:'v1.3.0-beta.9',prerelease:true},{tag_name:tag,prerelease:true,assets}]
+  const beta=releaseChannel(async url=>{
+    if(url==='https://api.github.com/repos/'+repository+'/releases?per_page=30')return Response.json(feed)
+    assert.ok(url.startsWith(root))
+    return new Response(files[url.slice(root.length)])
+  })
+  const release=await beta.check('v1.3.0-beta.2')
+  assert.equal(release.version,tag)
+  assert.equal(await beta.check(tag),null)
+  assert.equal(newer('v1.3.0',tag),true)
+  assert.throws(()=>newer('v1.3.0-beta.01',tag))
+  assert.deepEqual(await beta.fetchPackage(release),newerExe)
+  files['RelayWorkbench.exe']=oldExe
+  await assert.rejects(beta.fetchPackage(release),/校验失败/)
+})
 function fake({manifest=info,change=()=>{},badDownload=false,status=200}={}){
   const files={'RelayWorkbench.exe':newerExe,'release.json':Buffer.from(JSON.stringify(manifest))}
   const assets=Object.entries(files).map(([name,body])=>({name,browser_download_url:github+name,digest:'sha256:'+hash(body),size:body.length,state:'uploaded'}))

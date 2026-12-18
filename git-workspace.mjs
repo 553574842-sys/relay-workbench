@@ -17,6 +17,8 @@ function git(cwd, args, { index, input, message = 'Git 操作失败' } = {}) {
     cwd, env, input, windowsHide: true, maxBuffer: 32 * 1024 * 1024, timeout: 30000,
   })
   if (result.status !== 0 || result.error) {
+    if (result.error?.code === 'ENOENT' && lstatSync(cwd,{throwIfNoEntry:false})?.isDirectory())
+      throw Error('找不到 Git。请先安装 Git 并将 git 加入 PATH，再重新打开工作台使用独立工作区。')
     const detail = result.error?.message || result.stderr?.toString('utf8').trim()
     throw Error(message + (detail ? '\n' + detail.slice(0, 2000) : ''))
   }

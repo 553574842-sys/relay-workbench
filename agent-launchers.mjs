@@ -59,7 +59,7 @@ function npmLauncher(name, folder, managedVersion) {
   const root = join(folder, 'node_modules', packageName)
   try {
     const { bin, name: declared, version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
-    if (managedVersion && (declared !== packageName || version !== managedVersion)) return null
+    if (declared !== packageName || (managedVersion && version !== managedVersion)) return null
     const target = typeof bin === 'string' ? bin : bin?.[commands[name]]
     if (typeof target !== 'string' || isAbsolute(target)) return null
     const file = join(root, target)
@@ -72,7 +72,7 @@ function npmLauncher(name, folder, managedVersion) {
 }
 
 export function defaultDshDesktop() {
-  return windows ? fileLauncher('dsh', 'D:/Deepseek_Harness/' + dshExecutable) : null
+  return windows && !process.env.WORKBENCH_EXE ? fileLauncher('dsh', 'D:/Deepseek_Harness/' + dshExecutable) : null
 }
 
 function knownInstallations(name, registered = {}) {
@@ -84,12 +84,18 @@ function knownInstallations(name, registered = {}) {
   ]
   if (name === 'claude') return [
     environmentPath('APPDATA', 'npm', 'node_modules', '@anthropic-ai', 'claude-code', 'bin', 'claude.exe'),
+    environmentPath('LOCALAPPDATA', 'Programs', 'Claude Code', 'claude.exe'),
     bin,
   ]
-  if (name === 'antigravity') return [workbenchAgy, environmentPath('LOCALAPPDATA', 'agy', 'bin', 'agy.exe'), bin]
+  if (name === 'antigravity') return [
+    !process.env.WORKBENCH_EXE && workbenchAgy,
+    environmentPath('LOCALAPPDATA', 'agy', 'bin', 'agy.exe'), bin,
+    join(homedir(), '.agy', 'bin', 'agy.exe'),
+    environmentPath('LOCALAPPDATA', 'Programs', 'Antigravity', 'resources', 'bin', 'agy.exe'),
+  ]
   if (name === 'grokbot') return windows ? [
     registered.grokbot,
-    'D:/Grok_bot/Grok Bot/Grok Bot.exe',
+    !process.env.WORKBENCH_EXE && 'D:/Grok_bot/Grok Bot/Grok Bot.exe',
     environmentPath('LOCALAPPDATA', 'Programs', 'Grok Bot', 'Grok Bot.exe'),
     environmentPath('ProgramFiles', 'Grok Bot', 'Grok Bot.exe'),
   ] : []
@@ -180,7 +186,18 @@ async function windowsInstallations() {
   }
 }
 
+export function launcherVersion(name, output) {
+  // A different agent's banner must not validate a renamed or stale launcher.
+  const names = {codex:/^codex(?:-cli)?$/i,claude:/^claude(?: code)?$/i,dsh:/^dsh$/i,antigravity:/^(?:agy|antigravity)$/i}
+  for (const line of output.split(/\r?\n/)) {
+    const match = /^(?:(codex(?:-cli)?|claude(?: code)?|dsh|agy|antigravity)\s+)?v?(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)(?=\s|$)/i.exec(line.trim())
+    if (match && (!match[1] || names[name]?.test(match[1]))) return match[2]
+  }
+  return null
+}
+
 async function versionOf(name, launcher) {
+  if (!launcherAvailable(name, launcher)) return null
   if (name === 'grokbot') {
     if (!windows || launcher.kind !== 'binary') return null
     const { stdout } = await exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
@@ -199,15 +216,14 @@ async function versionOf(name, launcher) {
     }
     child.once('error', () => {})
     child.once('close', code => {
-      const line = output.split(/\r?\n/).map(value => value.trim()).find(value =>
-        /^(?:(?:codex(?:-cli)?|claude(?: code)?|dsh|agy|antigravity)\s+)?v?\d+\.\d+\.\d+/i.test(value))
-      resolve(code === 0 && line ? /\d+\.\d+\.\d+(?:[-+][\w.-]+)?/.exec(line)?.[0] || null : null)
+      resolve(code === 0 ? launcherVersion(name, output) : null)
     })
   })
 }
 
 function installedLaunchers(agent, registered) {
-  const npmFolders = [environmentPath('APPDATA', 'npm'), ...pathFolders()].filter(Boolean)
+  const npmFolders = [...new Set([environmentPath('APPDATA', 'npm'), process.env.NPM_CONFIG_PREFIX,
+    join(homedir(), '.npm-global'), ...pathFolders()].filter(folder => folder && isAbsolute(folder)))]
   return [
     ...knownInstallations(agent, registered).map(file => fileLauncher(agent, file)),
     ...pathLaunchers(agent),
@@ -244,6 +260,8 @@ export async function repairCodexLauncher(db) {
 }
 
 function managedLaunchers(agent, folder) {
+  if (agent === 'antigravity' && folder && windows)
+    return [fileLauncher(agent, join(folder, 'antigravity', 'agy.exe'))].filter(Boolean)
   if (!folder || !npmPackages[agent]) return []
   const path = join(folder, agent)
   try {

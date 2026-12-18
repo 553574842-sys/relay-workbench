@@ -13,7 +13,7 @@ param(
 
     [string] $ExistingDataDirectory = '',
     [string] $SourceCommit = '',
-    [ValidatePattern('^v(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$')]
+    [ValidatePattern('^v(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})(-beta\.[1-9][0-9]{0,5})?$')]
     [string] $ReleaseVersion = 'v1.2.0',
 
     [string] $NodeLicensePath = '',
@@ -38,6 +38,13 @@ function Get-RelaySourceVersion {
     return $revision
 }
 $sourceVersion = Get-RelaySourceVersion
+if ($ReleaseVersion -cne $ReleaseVersion.ToLowerInvariant()) { throw 'Use lowercase release tags.' }
+$beta = $ReleaseVersion.Contains('-beta.')
+if ($beta -and (!$SourceCommit -or $ExistingDataDirectory -or $UsagebarExecutable)) { throw 'Beta builds require clean public inputs and no local tools.' }
+$versionParts = $ReleaseVersion.Substring(1).Replace('-beta.', '.').Split('.')
+if ($versionParts.Count -eq 3) { $versionParts += '0' }
+foreach ($part in $versionParts) { if ([int]$part -gt 65534) { throw 'Invalid Windows version component.' } }
+$fileVersion = $versionParts -join '.'
 if ($SourceCommit -and $ExistingDataDirectory) { throw 'Public builds must not embed a local data directory.' }
 if ($SourceCommit -and $SourceCommit -cnotmatch '^[0-9a-f]{40}$') { throw 'Expected a full commit ID.' }
 $NodeRoot = (Resolve-Path -LiteralPath $NodeRoot).ProviderPath
@@ -90,6 +97,10 @@ try {
     }
     Copy-Item -LiteralPath (Join-Path $source 'index.html') -Destination $app
     Copy-Item -LiteralPath (Join-Path $source 'assets') -Destination $app -Recurse
+    if ($beta) {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'beta-install.mjs') -Destination $app
+        [IO.File]::WriteAllText((Join-Path $app 'beta-version.txt'), $ReleaseVersion)
+    }
     Get-ChildItem -LiteralPath $source -File -Filter '*.mjs' |
         Where-Object Name -NotLike '*.test.mjs' |
         Copy-Item -Destination $app
@@ -101,6 +112,9 @@ try {
     $dataPath = ConvertTo-Json -InputObject $ExistingDataDirectory -Compress
     $info = Join-Path $build 'BuildInfo.cs'
     @"
+[assembly: System.Reflection.AssemblyVersion("$fileVersion")]
+[assembly: System.Reflection.AssemblyFileVersion("$fileVersion")]
+[assembly: System.Reflection.AssemblyInformationalVersion("$ReleaseVersion")]
 internal static class BuildInfo
 {
     internal const string SourceVersion = "$sourceVersion";
@@ -113,12 +127,14 @@ internal static class BuildInfo
     $launcher = Join-Path $PSScriptRoot 'Launcher.cs'
     $window = Join-Path $PSScriptRoot 'DesktopWindow.cs'
     $layout = Join-Path $PSScriptRoot 'DesktopLayout.cs'
-    $manifest = Join-Path $PSScriptRoot 'RelayWorkbench.manifest'
+    $manifest = Join-Path $build 'RelayWorkbench.manifest'
+    $xml = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'RelayWorkbench.manifest'))
+    [IO.File]::WriteAllText($manifest, $xml.Replace('version="1.1.0.0"', ('version="' + $fileVersion + '"')))
     $icon = Join-Path $PSScriptRoot 'relay-workbench.ico'
     $references = $sdkAssemblies | ForEach-Object { '/reference:' + (Join-Path $desktop $_) }
     $compiled = Join-Path $build 'RelayWorkbench.exe'
     & $compiler /nologo /codepage:65001 /target:winexe /platform:x64 /optimize+ `
-        "/reference:$compression" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll `
+        "/reference:$compression" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:Microsoft.CSharp.dll `
         $references "/win32manifest:$manifest" "/win32icon:$icon" "/resource:$archive,WorkbenchBundle" "/out:$compiled" $launcher $window $layout $info
     if ($LASTEXITCODE -ne 0) { throw 'Could not compile Relay Workbench.' }
 

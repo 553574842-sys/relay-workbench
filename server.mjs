@@ -186,9 +186,10 @@ const agents = { ...existingAgents, ...acpAgents, grokbot: { label: 'Grok Bot' }
 const readLaunchers = db.prepare('SELECT agent, file, kind, version FROM agent_launchers')
 const managedRuntimes = join(dataDir, 'managed-runtimes')
 const installer = createAgentInstaller(managedRuntimes)
-await repairCodexLauncher(db)
+if (!process.env.WORKBENCH_EXE) await repairCodexLauncher(db)
 loadAgentLaunchers(readLaunchers.all())
-let agentScan
+let agentScan, startupScan
+const lastProbe = new Map()
 const checkingAgents = new Map()
 const planning = new Set()
 const resources=createAgentResources(db,{
@@ -232,8 +233,10 @@ function savedAgents() {
   return Object.entries(agents).map(([agent, { label }]) => {
     const row = saved.get(agent)
     const details = agentDetails(agent)
-    return row ? { agent, label, file: row.file, version: row.version, status: 'configured', ...details }
-      : { agent, label, status: 'unscanned', ...details }
+    const probe = lastProbe.get(agent)
+    const status = probe?.status ?? (row ? (details.launcher.available ? 'configured' : 'unverified') : 'unscanned')
+    return { agent, label, file: probe?.file ?? row?.file, version: probe ? probe.version : row?.version,
+      status, previousSaved: !!row && status !== 'configured', ...details }
   })
 }
 
@@ -261,12 +264,8 @@ function configureAgents() {
       }
       const rows = readLaunchers.all()
       loadAgentLaunchers(rows)
-      const saved = new Set(rows.map(row => row.agent))
-      return results.map(({ agent, file, version, status }) => ({
-        agent, label: agents[agent].label, file, version, status,
-        previousSaved: status !== 'configured' && saved.has(agent),
-        ...agentDetails(agent),
-      }))
+      for (const entry of results) lastProbe.set(entry.agent,entry)
+      return savedAgents()
     }).finally(() => { agentScan = undefined })
   }
   return agentScan
@@ -2103,7 +2102,10 @@ export const server = createServer(async (req, res) => {
     }
     if (req.method === 'GET' && url.pathname === '/api/projects') return reply(res, db.prepare('SELECT * FROM projects ORDER BY id DESC').all())
     if (req.method === 'GET' && url.pathname === '/api/task-center') return reply(res, taskCenter.list())
-    if (req.method === 'GET' && url.pathname === '/api/agents') return reply(res, savedAgents())
+    if (req.method === 'GET' && url.pathname === '/api/agents') {
+      await startupScan
+      return reply(res, savedAgents())
+    }
     if(req.method==='GET'&&url.pathname==='/api/release')return reply(res,updater.view())
     if (req.method === 'GET' && url.pathname === '/api/storage') return reply(res, await storage.list(url.searchParams.has('overview')))
     if (req.method === 'GET' && url.pathname === '/api/personal-preferences') return reply(res, personal.read())
@@ -2182,6 +2184,8 @@ export const server = createServer(async (req, res) => {
       return reply(res,flows.decide(project,{id:Number(url.searchParams.get('id')),token:req.headers['x-flow-token'],accept:true},image))
     }
     const data = await readBody(req)
+    // Never dispatch the first task against a provisional PATH fallback.
+    if (startupScan && url.pathname !== '/api/upgrade') await startupScan
     if (upgrading) return reply(res, { error: '工作台正在升级。' }, 503)
     if (url.pathname === '/api/storage') {
       if (data.confirm !== true || typeof data.id !== 'string' || active.size) throw Error('请等任务结束后确认清理的目录。')
@@ -2251,6 +2255,7 @@ export const server = createServer(async (req, res) => {
         INSERT INTO agent_launchers (agent, file, kind, version) VALUES (?, ?, ?, ?)
         ON CONFLICT(agent) DO UPDATE SET file = excluded.file, kind = excluded.kind, version = excluded.version
       `).run(data.agent, chosen.file, chosen.kind, chosen.version)
+      lastProbe.delete(data.agent)
       loadAgentLaunchers(readLaunchers.all())
       updated()
       return reply(res, savedAgents())
@@ -2514,6 +2519,13 @@ server.listen(appPort, '127.0.0.1', () => {
       db.prepare('UPDATE runs SET error = ? WHERE id = ?').run(connectionFailureText(reason), row.run)
     }
   })
+  // Let the desktop detect the server immediately, even on a slow CLI probe.
+  // Local --version only. Connections and credentials stay untouched.
+  if (updater.enabled) {
+    startupScan = configureAgents().catch(error => {
+      console.error('启动检测未完成，请在设置中重新检测。', error.code || '')
+    }).finally(() => { startupScan = undefined })
+  }
   memoryJobs.wake()
   scheduledReports.recover()
   scheduledReports.tick()
