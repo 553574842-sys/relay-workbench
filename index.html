@@ -679,10 +679,32 @@
     <button id="settings-tab-execution" data-settings-tab="execution" aria-controls="settings-execution" aria-pressed="false" type="button">执行与接力</button>
   </nav>
   <form id="settings-general" aria-labelledby="settings-tab-general">
-    <label class="preference-row" for="pref-chatSize">
-      <span>对话字号</span>
-      <select id="pref-chatSize"><option value="12">12 px</option><option value="14">14 px</option><option value="16">16 px</option><option value="18">18 px</option></select>
-    </label>
+    <div class="type-settings">
+      <div class="type-controls">
+        <label for="type-preset">排版预设</label>
+        <select id="type-preset">
+          <option value="relay">Relay（默认）</option>
+          <option value="codex">Codex</option>
+          <option value="claude">Claude（近似）</option>
+          <option value="dsh">DeepSeek Harness</option>
+          <option value="custom" disabled>自定义</option>
+        </select>
+        <label for="pref-uiFont">界面字体</label>
+        <select id="pref-uiFont"></select>
+        <select id="pref-uiSize" aria-label="界面字号"></select>
+        <label for="pref-chatFont">对话字体</label>
+        <select id="pref-chatFont"></select>
+        <select id="pref-chatSize" aria-label="对话字号"></select>
+        <label for="pref-codeFont">代码字体</label>
+        <select id="pref-codeFont"></select>
+        <select id="pref-codeSize" aria-label="代码字号"></select>
+      </div>
+      <div id="type-preview" role="group" aria-label="排版预览">
+        <span>项目记录 · Relay</span>
+        <p>测试已通过。Ready to review.</p>
+        <code>const 总数 = 12</code>
+      </div>
+    </div>
     <label class="preference-row" for="pref-sendKey">
       <span>发送快捷键<small>Shift+Enter 换行。</small></span>
       <select id="pref-sendKey"><option value="ctrl">Ctrl+Enter</option><option value="enter">Enter</option></select>
@@ -783,7 +805,13 @@
   let editingConstraint, savingConstraint = false, constraintEpoch = 0
   let scanningAgents = false, verifyingAgents = false
   let agentRows = [], agentRead, agentDialogOpening, dispatchSignature, selectedAgent
-  const preferenceDefaults = { chatSize:14, sendKey:'ctrl', suggestions:true, terminalSize:13, terminalLines:2000, previewZoom:100, presetAgent:'', presetTask:'' }
+  const preferenceDefaults = { sendKey:'ctrl', suggestions:true, terminalSize:13, terminalLines:2000, previewZoom:100, presetAgent:'', presetTask:'' }
+  let applyTypography, refreshTypePreview
+  const typographyReady = import('/assets/typography.mjs').then(module => {
+    Object.assign(preferenceDefaults, module.typePresets.relay)
+    applyTypography = module.applyTypography
+    refreshTypePreview = module.setupTypography(get('settings-general'))
+  })
   const preferenceEvents = window.BroadcastChannel ? new BroadcastChannel('relay-settings') : null
   let workbenchSettings = { defaultMode: 'review', collapseSteps: false, reworkLimit: 2, ...preferenceDefaults }
   let settingsRead, settingsSaving = false, composerModeChosen = false
@@ -2044,7 +2072,7 @@
     const collapseChanged = workbenchSettings.collapseSteps !== value.collapseSteps
     const suggestionsChanged = workbenchSettings.suggestions !== (value.suggestions ?? true)
     workbenchSettings = { ...preferenceDefaults, ...value }
-    document.documentElement.style.setProperty('--chat-size',workbenchSettings.chatSize+'px')
+    applyTypography(document.documentElement, workbenchSettings)
     get('send').title = workbenchSettings.sendKey === 'enter' ? '发送 · Enter' : '发送 · Ctrl+Enter'
     get('send-hint').textContent = workbenchSettings.sendKey === 'enter' ? 'Enter' : 'Ctrl + Enter'
     window.dispatchEvent(new Event('relay-tool-settings'))
@@ -2059,7 +2087,8 @@
   }
 
   function readWorkbenchSettings() {
-    if (!settingsRead) settingsRead = api('settings').then(applyWorkbenchSettings).finally(() => { settingsRead = undefined })
+    if (!settingsRead) settingsRead = Promise.all([api('settings'), typographyReady])
+      .then(([value]) => applyWorkbenchSettings(value)).finally(() => { settingsRead = undefined })
     return settingsRead
   }
 
@@ -2326,6 +2355,7 @@
     try {
       await readWorkbenchSettings()
       for (const key of Object.keys(preferenceDefaults)) get('pref-'+key).value = String(workbenchSettings[key])
+      refreshTypePreview()
       get('settings-collapse-steps').value = String(workbenchSettings.collapseSteps)
       get('settings-default-mode').value = workbenchSettings.defaultMode
       get('settings-rework-limit').value = String(workbenchSettings.reworkLimit)

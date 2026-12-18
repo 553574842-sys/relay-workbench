@@ -1,6 +1,6 @@
 #scheduled-reports { min-height: 0; overflow: auto; }
 .report-page { max-width: 1080px; }
-.report-page h4 { margin: 0; font-size: 14px; }
+.report-page h4 { margin: 0; font-size: var(--ui-size); }
 .report-flow {
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px;
   margin: 12px 0; padding: 0; list-style: none;

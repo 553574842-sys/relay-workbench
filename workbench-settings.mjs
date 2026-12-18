@@ -1,7 +1,8 @@
 import { maxReworks } from './relay.mjs'
+import { typeOptions } from './assets/typography.mjs'
 
 const options = new Map(Object.entries({
-  chatSize: [12,14,16,18], sendKey: ['ctrl','enter'], suggestions: [true,false],
+  ...typeOptions, sendKey: ['ctrl','enter'], suggestions: [true,false],
   terminalSize: [12,13,14,16,18], terminalLines: [500,2000,5000,10000],
   previewZoom: [80,90,100,110,125,150],
   presetAgent: ['', 'Codex', 'Claude', 'DSH', 'Antigravity', 'GrokBot'],

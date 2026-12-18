@@ -3,6 +3,51 @@ import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { advanceRelay, planRework, reworkStopped } from './relay.mjs'
 import { createWorkbenchSettings } from './workbench-settings.mjs'
+import { applyTypography, matchingPreset, typePresets } from './assets/typography.mjs'
+
+test('uses independent desktop, conversation and mixed-language code faces', () => {
+  const vars = {}
+  const target = { style: { setProperty(key, value) { vars[key] = value } } }
+  applyTypography(target, typePresets.codex)
+  assert.match(vars['--font-code'], /^"Consolas", "NSimSun"/)
+  assert.equal(vars['--code-size'], '12px')
+  applyTypography(target, typePresets.dsh)
+  assert.match(vars['--font-code'], /^"Consolas", "Microsoft YaHei"/)
+  assert.equal(vars['--code-size'], '11px')
+  applyTypography(target, typePresets.claude)
+  assert.match(vars['--font-chat'], /^"Georgia"/)
+  assert.equal(vars['--chat-size'], '15px')
+  assert.equal(vars['--ui-size'], '14px')
+  applyTypography(target, typePresets.relay)
+  assert.equal(vars['--font-chat'], vars['--font-text'])
+  assert.equal(vars['--code-size'], '13px')
+})
+
+test('keeps old chat sizes, saves independent type settings and identifies presets after reopening', () => {
+  const db = new DatabaseSync(':memory:')
+  try {
+    const settings = createWorkbenchSettings(db)
+    settings.save({ chatSize: 18, sendKey: 'enter', terminalSize: 16 })
+    const previous = { ...typePresets.relay, ...settings.read() }
+    assert.equal(previous.chatSize, 18)
+    assert.equal(matchingPreset(previous), 'custom')
+    for (const [name, preset] of Object.entries(typePresets)) {
+      settings.save(preset)
+      const saved = createWorkbenchSettings(db).read()
+      assert.equal(matchingPreset(saved), name)
+      assert.equal(saved.sendKey, 'enter')
+      assert.equal(saved.terminalSize, 16)
+    }
+    const custom = settings.save({ uiSize: 16, chatFont: 'Microsoft YaHei', codeFont: 'Courier New' })
+    assert.equal(matchingPreset(custom), 'custom')
+    assert.equal(custom.codeSize, 11)
+    for (const invalid of [{ uiFont: 'unknown' }, { uiSize: 22 }, { chatFont: 'url(x)' },
+      { codeFont: 'Georgia' }, { codeSize: '12' }]) {
+      assert.throws(() => settings.save({ chatSize: 16, ...invalid }), /无效/)
+      assert.deepEqual(settings.read(), custom)
+    }
+  } finally { db.close() }
+})
 
 test('uses existing defaults and saves a section without replacing other preferences', () => {
   const db = new DatabaseSync(':memory:')

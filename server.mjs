@@ -1956,6 +1956,7 @@ const html = readFileSync(new URL('./index.html', import.meta.url))
 const uiAssets = new Map([
   ['/assets/workbench.css', ['./assets/workbench.css', 'text/css']],
   ['/assets/task-center-ui.mjs', ['./assets/task-center-ui.mjs', 'text/javascript']],
+  ['/assets/typography.mjs', ['./assets/typography.mjs', 'text/javascript']],
   ['/assets/session-history-ui.mjs', ['./assets/session-history-ui.mjs', 'text/javascript']],
   ['/assets/conversation-learning-ui.mjs', ['./assets/conversation-learning-ui.mjs', 'text/javascript']],
   ['/assets/relay-logo.png', ['./assets/relay-logo.png', 'image/png']],
