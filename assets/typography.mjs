@@ -13,16 +13,17 @@ export const typeOptions = {
   codeFont: Object.keys(codeFonts), codeSize: [11, 12, 13, 14, 15, 16, 18],
 }
 
-const relay = {
+// Keep the optional desktop presets independent of changes to Relay's defaults.
+const compact = {
   uiFont: 'Segoe UI', uiSize: 14,
   chatFont: 'Segoe UI', chatSize: 14,
   codeFont: 'Consolas', codeSize: 13,
 }
 export const typePresets = {
-  relay,
-  codex: { ...relay, codeFont: 'Consolas-NSimSun', codeSize: 12 },
-  claude: { ...relay, uiFont: 'Segoe UI Variable Text', chatFont: 'Georgia', chatSize: 15, codeFont: 'Cascadia Mono' },
-  dsh: { ...relay, codeSize: 11 },
+  relay: { ...compact, uiSize: 15, chatSize: 16, codeSize: 14 },
+  codex: { ...compact, codeFont: 'Consolas-NSimSun', codeSize: 12 },
+  claude: { ...compact, uiFont: 'Segoe UI Variable Text', chatFont: 'Georgia', chatSize: 15, codeFont: 'Cascadia Mono' },
+  dsh: { ...compact, codeSize: 11 },
 }
 
 export function matchingPreset(settings) {
@@ -40,6 +41,7 @@ export function applyTypography(target, settings) {
   const { style } = target
   style.setProperty('--font-text', textStack(settings.uiFont))
   style.setProperty('--font-chat', textStack(settings.chatFont))
+  style.setProperty('--title-size', (settings.uiSize + (settings.uiSize >= 15 ? 3 : 2)) + 'px')
   style.setProperty('--font-code', '"' + latin + '", "' + chinese + '", Consolas, "Microsoft YaHei", ui-monospace, monospace')
   for (const role of ['ui', 'chat', 'code']) {
     style.setProperty('--' + role + '-size', settings[role + 'Size'] + 'px')
@@ -54,7 +56,7 @@ export function setupTypography(form) {
     const draft = {}
     for (const key of Object.keys(typeOptions)) {
       const value = control(key).value
-      draft[key] = typeof relay[key] === 'number' ? Number(value) : value
+      draft[key] = typeof typePresets.relay[key] === 'number' ? Number(value) : value
     }
     preset.value = matchingPreset(draft)
     applyTypography(preview, draft)

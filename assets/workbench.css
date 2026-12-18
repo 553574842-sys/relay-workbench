@@ -3,9 +3,9 @@
   --font-text: "Segoe UI", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
   --font-chat: var(--font-text);
   --font-code: Consolas, "Microsoft YaHei", ui-monospace, monospace;
-  --ui-size: 14px; --chat-size: 14px; --code-size: 13px;
+  --ui-size: 15px; --chat-size: 16px; --code-size: 14px;
   --aux-size: calc(var(--ui-size) - 1px);
-  --title-size: calc(var(--ui-size) + 2px);
+  --title-size: 18px;
   font: var(--ui-size)/max(22px, 1.5em) var(--font-text);
   --canvas: #fff; --surface: #fff; --chrome: #f6f6f6; --soft: #efefef; --line: #dedede;
   --ink: #191919; --muted: #5f5f5f; --accent: #1452bb; --accent-text: #fff; --selected: #e0eaff;
