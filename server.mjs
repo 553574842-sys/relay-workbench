@@ -1,3 +1,4 @@
+import {parseDispatch,assertImagePrompt,imageMixError,mention,handoffSeparator} from './assets/dispatch.mjs'
 import {homedir} from 'node:os'
 import {grokConfiguration, grokRelay, GrokDeliveryError} from './grok-relay.mjs'
 import {createReviewTools} from './review-tools.mjs'
@@ -48,6 +49,7 @@ import { createProjectMemory } from './project-memory.mjs'
 import { createSemanticMemory } from './semantic-memory.mjs'
 import { createMemoryJobs } from './project-memory-jobs.mjs'
 import { createStorage } from './storage.mjs'
+import { createChatThreads } from './chat-threads.mjs'
 import { createWorkflows } from './workflows.mjs'
 import { createTaskCenter } from './task-center.mjs'
 import { createSessionHistory } from './session-history.mjs'
@@ -129,6 +131,7 @@ async function prepareRecall(project, steps) {
   }
 }
 const workflows = createWorkflows(db, prepareSteps)
+const chats = createChatThreads(db)
 const reviewTools=createReviewTools(db,{workflows,storage:gitWorkspaces,checkIdle,updated})
 const browserProof=createBrowserEvidence(db)
 const briefs = createProjectBrief(db)
@@ -209,17 +212,6 @@ const runners = agentProtocol({
   antigravity: options => runAcp('antigravity', options),
   grokbot: options => awaitGrokBot(options.manual,options.prompt,options.connection.launcher,options),
 })
-const agentName = 'codex|claude(?:[ -]code)?|ds(?:[ -]?harness|h)|deepseek[ -]?harness|antigravity|agy|grok[ -]?bot'
-const mention = new RegExp(`^@(${agentName})\\s+([\\s\\S]+)$`, 'i')
-const stageMention = new RegExp(`^(?:先\\s*)?(?:让\\s*)?@?(${agentName})(?:\\s+|[：:]\\s*)([\\s\\S]+)$`, 'i')
-const nextAgent = `(?:${agentName})(?:\\s|[：:]|$)`
-const handoffSeparator = new RegExp(
-  `\\s*(?:[-=]>|→)\\s*(?=@|(?:让\\s*)?${nextAgent})` +
-  `|\\s*、\\s*(?=(?:让\\s*)?@?${nextAgent})` +
-  `|\\s*(?:[，,；;。]|\\n)+\\s*(?=@${nextAgent}|让\\s*@?${nextAgent})` +
-  `|\\s*(?:[，,；;。]|\\s)+\\s*(?=(?:然后|接着|再|最后)\\s*(?:让\\s*)?@?${nextAgent})`,
-  'i',
-)
 let invalidation
 
 function agentDetails(agent,scope) {
@@ -606,12 +598,19 @@ function projectRecords(project, query) {
   return { items, next: rows.length > items.length ? items.at(-1).id : null }
 }
 
-function state(project) {
+function state(project, params) {
+  const threads=chats.list(project.id)
+  const selected=threads.find(t=>t.id===Number(params?.get('thread')) && t.state==='active') || threads.find(t=>t.state==='active')
+  const take=Math.min(selected?.count || 0,Math.max(50,Math.floor(Number(params?.get('take')) || 50)))
   const runs = db.prepare(`
-    SELECT r.*, rr.report, rc.route, rc.error_code, rc.tests FROM runs r LEFT JOIN run_reports rr ON rr.run = r.id
+    SELECT r.*, cm.thread, cm.batch AS relayId, rr.report, rc.route, rc.error_code, rc.tests FROM runs r
+    JOIN chat_members cm ON cm.run=r.id LEFT JOIN run_reports rr ON rr.run = r.id
     LEFT JOIN run_connections rc ON rc.run = r.id
-    WHERE r.project = ? ORDER BY r.id DESC LIMIT 50
-  `).all(project.id).reverse().map(withRuntime)
+    WHERE r.project = ? AND r.id IN (
+      SELECT id FROM (SELECT id FROM runs WHERE project=? ORDER BY id DESC LIMIT 50)
+      UNION SELECT run FROM (SELECT run FROM chat_members WHERE project=? AND thread=? ORDER BY run DESC LIMIT ?)
+    ) ORDER BY r.id DESC
+  `).all(project.id,project.id,project.id,selected?.id||0,take).reverse().map(withRuntime)
   const todos = db.prepare(`
     SELECT todos.*, coalesce(tv.revision,0) AS revision, relay_todos.todo IS NOT NULL AS relay_failure, ss.history_id, ss.label AS history_label, COALESCE(sp.quote, cs.quote) AS history_quote FROM todos
     LEFT JOIN memory_todo_revisions tv ON tv.todo = todos.id
@@ -625,28 +624,14 @@ function state(project) {
   const pending = db.prepare("SELECT count(*) n FROM project_memory_versions WHERE project=? AND status='candidate'").get(project.id).n
   const brief = briefs.read(project.id)
   if (brief.latest && projectMemory.staleRun(project.id)(brief.latest.id)) brief.latest.stale = true
-  return { project, runs, todos, pending, brief, unread:kit.unread(), waitingCount: taskCenter.waitingCount(), constraints: constraints.items, constraintsVersion: constraints.version,
+  return { project, runs, threads, todos, pending, brief, unread:kit.unread(), waitingCount: taskCenter.waitingCount(), constraints: constraints.items, constraintsVersion: constraints.version,
     historyVersion: historyVersion(project.id, memory.snapshot(project.id)), relays: reviewTools.decorate(project.id,workflows.relays(project.id, runs)) }
 }
 
-function parseStep(message, mode, chain) {
-  const text = chain ? message.trim().replace(/^(?:然后|接着|再|最后)\s*/, '') : message
-  const matched = (chain ? stageMention : mention).exec(text)
-  if (!matched || !matched[2].trim()) throw new Error(chain
-    ? '请为每一步指定 Agent 和任务，例如 @Codex 修改代码 → @DSH 审查 → @Antigravity 验证。'
-    : '请在开头使用 @Codex、@Claude、@DSH、@Antigravity 或 @GrokBot，并输入任务。')
-  const name = matched[1].toLowerCase()
-  const agent = name.startsWith('claude') ? 'claude' : name.startsWith('ds') || name.startsWith('deepseek') ? 'dsh'
-    : name === 'agy' ? 'antigravity' : name.startsWith('grok') ? 'grokbot' : name
-  if (agent === 'grokbot' && mode !== 'review') throw Error('Grok Bot 目前只支持只读审查和结果导入。')
-  return { agent, task: matched[2].trim(), mode }
-}
-
 function prepareSteps(data) {
-  const message = clean(data.message, 8000, '任务')
-  const parts = message.split(handoffSeparator)
-  if (parts.length > 8) throw new Error('一次自动接力最多支持 8 步。')
-  return parts.map((part, index) => parseStep(part, index === 0 && data.mode === 'write' ? 'write' : 'review', parts.length > 1))
+  const steps=parseDispatch({...data,message:clean(data.message,8000,'任务')})
+  if (steps.some(step=>step.agent==='midjourney')) throw Error(imageMixError)
+  return steps
 }
 
 function historyVersion(projectId, snapshot) {
@@ -1077,6 +1062,7 @@ async function execute(run, project, live, sequence, verifyTests, constraints, h
     const branch = live.history && 'history-' + (live.history.branch || run.id)
     const personalRevision = personal.read().revision
     const sessionKey = [run.agent, run.mode, connectionVersion(connection), memoryRevision, personalRevision && 'preferences-' + personalRevision, scopedDshTests, workspace?.id, branch,
+      !branch && (relay ? 'relay-'+relay.id : 'thread-'+chats.root(project.id,run.id)),
       live.flow && 'flow-'+relay.id+live.flow.key].filter(Boolean).join(':')
     const session = relay?.cursor.blocked || live.history && !live.history.branch ? undefined
       : db.prepare('SELECT session FROM sessions WHERE project = ? AND agent = ?').get(project.id, sessionKey)?.session
@@ -1368,6 +1354,7 @@ function startStep(project, item, history, sequence, constraints, snapshot, conn
       .run(project.id, item.agent, item.mode, item.task, history.at(-1)?.id ?? null, context)
     db.prepare('INSERT INTO run_connections (run, route, revision) VALUES (?, ?, ?)')
       .run(id, JSON.stringify(connections.publicRoute(connection)), connection.revision)
+    if (tracking.thread != null) chats.attach(project.id,id,tracking.thread)
     if(contextUsage) contextBudgets.record(id,contextUsage)
     if (!sequence && !history.length && !tracking.history) todoChecks.record(id,item.task)
     if (tracking.flow) flows.link(relay,tracking.flow,id)
@@ -1644,7 +1631,7 @@ function launchRecordedStep(project, relay) {
   return { id: next.run.id }
 }
 
-function launch(project, steps, source, resumed = null, template = null, history = null) {
+function launch(project, steps, source, resumed = null, template = null, history = null, thread = null) {
   checkIdle(project)
   workbenchSettings.check(project.id,steps)
   discardSuggestion(project.id)
@@ -1652,10 +1639,10 @@ function launch(project, steps, source, resumed = null, template = null, history
   const snapshot = memory.snapshot(project.id).context
   if (steps.length === 1 && steps[0].agent!=='localtest') {
     const item = steps[0]
-    const first = startStep(project, item, source ? [source] : [], false, constraints, snapshot, connections.resolve(item.agent, project.cwd, project.id), { history })
+    const first = startStep(project, item, source ? [source] : [], false, constraints, snapshot, connections.resolve(item.agent, project.cwd, project.id), { history, thread })
     void first.completion.then(() => { memory.summarize(project.id, true); updated() })
       .catch(error => console.error('Agent run stopped:', error.message))
-    return { id: first.run.id }
+    return { id: first.run.id, thread: chats.root(project.id, first.run.id) }
   }
   steps=steps.map(step=>{
     if(step.agent!=='localtest') return step
@@ -1910,13 +1897,18 @@ function trackSubmission(project, data, result, todo) {
 async function start(project, data) {
   const steps = prepareSteps({ ...data, mode: data.mode ?? (data.handoff == null ? workbenchSettings.view(project.id).values.defaultMode : 'review') })
   checkIdle(project)
+  workbenchSettings.check(project.id,steps)
+  for (const agent of new Set(steps.map(step=>step.agent))) {
+    const {launcher,connection}=connections.describe(agent,project.cwd,project.id)
+    if (!launcher.available && connection.status!=='routine') throw Error(agents[agent].label+' 未找到启动程序，请先检查 Agent 设置。')
+  }
   if (data.branch != null) {
     const parent = runDetail(project, Number(data.branch))
     if (!parent.sessionOrigin || parent.status !== 'done' || data.handoff != null || steps.length !== 1 ||
         steps[0].agent !== parent.agent || steps[0].mode !== parent.mode) throw Error('请使用分支原有的 Agent 和权限继续，或先取消续聊。')
     await prepareRecall(project, steps)
     const branch = parent.sessionOrigin.branch || parent.id
-    return launch(project, steps, null, null, null, { branch, origin: { ...parent.sessionOrigin, branch } })
+    return launch(project, steps, null, null, null, { branch, origin: { ...parent.sessionOrigin, branch } }, parent.id)
   }
   await prepareRecall(project, steps)
   const source = handoffSource(project, data.handoff)
@@ -1927,7 +1919,8 @@ async function start(project, data) {
   if (data.previewToken != null && source && data.previewToken !== handoffPreview(project, source, steps[0]).token) {
     throw new Error('项目上下文已更新。请核对最新预览，再发送交接。')
   }
-  return launch(project, steps, source)
+  const parent=source?.id ?? data.thread
+  return launch(project, steps, source, null, null, null, parent==null ? null : chats.active(project.id,parent))
 }
 
 function reusableRelay(project, id) {
@@ -1991,6 +1984,7 @@ async function readBody(req,raw=false,limit=160000) {
 
 const html = readFileSync(new URL('./index.html', import.meta.url))
 const uiAssets = new Map([
+  ['/assets/dispatch.mjs', ['./assets/dispatch.mjs', 'text/javascript']],
   ['/assets/workbench.css', ['./assets/workbench.css', 'text/css']],
   ['/assets/task-center-ui.mjs', ['./assets/task-center-ui.mjs', 'text/javascript']],
   ['/assets/typography.mjs', ['./assets/typography.mjs', 'text/javascript']],
@@ -2120,7 +2114,7 @@ export const server = createServer(async (req, res) => {
       res.setHeader('X-Relay-Bundle', bundle)
       res.setHeader('X-Relay-Data', dataIdentity)
       res.setHeader('X-Relay-State', busy()||updater.working()||pendingWrites.size ? 'busy' : 'idle')
-      return reply(res, { bundle, sourceVersion })
+      return reply(res, { bundle, sourceVersion, version: process.env.WORKBENCH_RELEASE || '' })
     }
     if (req.method === 'GET' && url.pathname === '/') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-frame-options': 'DENY' })
@@ -2167,7 +2161,7 @@ export const server = createServer(async (req, res) => {
     }
     if (req.method === 'GET' && url.pathname === '/api/project-brief')
       return reply(res, briefs.read(projectFor(url.searchParams.get('project')).id))
-    if (req.method === 'GET' && url.pathname === '/api/state') return reply(res, state(projectFor(url.searchParams.get('project'))))
+    if (req.method === 'GET' && url.pathname === '/api/state') return reply(res, state(projectFor(url.searchParams.get('project')),url.searchParams))
     if (req.method === 'GET' && url.pathname === '/api/run-detail') {
       return reply(res, runDetail(projectFor(url.searchParams.get('project')), url.searchParams.get('id')))
     }
@@ -2389,7 +2383,10 @@ export const server = createServer(async (req, res) => {
       if(data.action==='discard') { desk.discard(project.id,data.token); return reply(res,{}) }
       throw Error('分工操作无效。')
     }
-    if (url.pathname === '/api/flow/image-task') return reply(res,flows.start(project,imageTask(data.prompt)))
+    if (url.pathname === '/api/flow/image-task') {
+      assertImagePrompt(data.prompt)
+      return reply(res,flows.start(project,imageTask(data.prompt)))
+    }
     if (url.pathname === '/api/flow/publication') return reply(res,flowApi.manage(project,data))
     if (url.pathname === '/api/flow/decision') return reply(res,flows.decide(project,data))
     if (url.pathname === '/api/workflows') {
@@ -2464,6 +2461,11 @@ export const server = createServer(async (req, res) => {
       if (source && data.handoffReport !== undefined) source.edited = editedReport(data.handoffReport)
       permitPage(data,source,steps)
       return reply(res, handoffPreview(project, source, first))
+    }
+    if (url.pathname === '/api/chat') {
+      const result = chats.manage(project.id,data)
+      updated()
+      return reply(res,result)
     }
     if (url.pathname === '/api/run') return reply(res, trackSubmission(project,data,await start(project, data)))
     if (url.pathname === '/api/grokbot') {

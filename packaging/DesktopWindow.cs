@@ -55,7 +55,7 @@ internal sealed class DesktopWindow : Form
         Disposed += (s,e) => StopTerminal(false);
         this.runtime = runtime;
         this.dataDirectory = dataDirectory;
-        Text = "Relay Workbench";
+        Text = Launcher.AppTitle;
         AutoScaleDimensions = new SizeF(96, 96);
         AutoScaleMode = AutoScaleMode.Dpi;
         Size = new Size(1260, 840);

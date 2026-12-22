@@ -86,7 +86,7 @@ internal sealed class DesktopLayout
     private Form Open(Frame frame)
     {
         var host = new Form {
-            Text = "Relay Workbench", Icon = icon, BackColor = Color.White, AutoScaleMode = AutoScaleMode.Dpi,
+            Text = Launcher.AppTitle, Icon = icon, BackColor = Color.White, AutoScaleMode = AutoScaleMode.Dpi,
             AutoScaleDimensions = new SizeF(96,96), Size = new Size(1260,840),
             MinimumSize = new Size(650,460), StartPosition = FormStartPosition.CenterScreen
         };
@@ -227,6 +227,6 @@ internal sealed class DesktopLayout
     {
         System.Diagnostics.Trace.WriteLine("Layout save: "+error.Message);
         foreach(var win in windows)
-            if(!win.IsDisposed) win.Text="Relay Workbench · 布局保存失败";
+            if(!win.IsDisposed) win.Text=Launcher.AppTitle+" · 布局保存失败";
     }
 }

@@ -81,6 +81,11 @@ small { font-size: var(--aux-size); }
 #workspace .ui-icon,.topbar .icon-button .ui-icon { width:17px; height:17px; }
 .project-item[aria-current=true] { color: var(--accent); background: var(--selected); }
 .project-item span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.thread-row { display:grid; grid-template-columns:minmax(0,1fr) 26px; align-items:center; }
+.thread-menu { padding:2px; color:var(--muted); }
+.project-task[aria-current=true], #project-tasks [aria-pressed=true] { font-weight:600; background:var(--canvas); }
+#thread-name { width:100%; margin:12px 0; }
+#thread-warning { margin-bottom:10px; }
 #project-tasks { display:grid; grid-template-columns:minmax(0,1fr); gap: 2px; margin:2px 0 5px 18px; padding-inline-start:3px; border-left:1px solid var(--line); }
 .project-task { display: flex; align-items: center; gap: 6px; text-align: left; min-width: 0; width: 100%; font-size: var(--ui-size); padding-inline:6px; }
 .project-task span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -209,7 +214,7 @@ pre { max-height: 200px; overflow: auto; white-space: pre-wrap; overflow-wrap: a
 .agent-options button { text-align:left; padding:6px 11px; }
 .agent-options button.highlight { background:var(--selected); color:var(--accent); }
 .agent-options button[aria-pressed=true]::after { content:'✓'; float:right; margin-inline-start:12px; }
-#agent-dispatch { padding: 2px 8px 8px; font-size: var(--aux-size); }
+#busy-dispatch, #agent-dispatch { padding: 2px 8px 8px; font-size: var(--aux-size); }
 #agent-dispatch-text { flex: 1 1 215px; overflow-wrap: anywhere; }
 .mode-control { display:flex; align-items:center; position:relative; color:var(--muted); }
 .mode-control .ui-icon { position:absolute; left:7px; }
@@ -622,7 +627,15 @@ dialog #folder { margin-top: 8px; }
 
 .panel-fields { display: grid; gap: 6px; margin: 7px 0; }
 .panel-fields label { display: block; }
-.panel-fields textarea { display: block; width: 100%; resize: vertical; padding: 6px 8px;
+.grok-handoff, .flow-fields { min-width:0; grid-template-columns:minmax(0,1fr); }
+.grok-handoff { gap:10px; }
+.grok-handoff :is(label,details) { min-width:0; }
+.grok-handoff textarea, .flow-fields textarea { margin-top:5px; line-height:1.55; }
+.grok-handoff .actions { margin-top:0; }
+.grok-handoff .muted:empty { display:none; }
+.grok-handoff summary { cursor:pointer; }
+.flow-fields textarea { font-family:var(--font-code,monospace); }
+.panel-fields textarea, #review-arbitration textarea { display: block; width: 100%; resize: vertical; padding: 6px 8px;
   border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
 #handoff-editor .panel-fields { max-height: 29vh; overflow: auto; }
 .panel-list { padding-inline-start: 20px; overflow-wrap: anywhere; }

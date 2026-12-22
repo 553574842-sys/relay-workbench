@@ -17,6 +17,10 @@ using System.Windows.Forms;
 internal static class Launcher
 {
     private static readonly bool Beta = BuildInfo.ReleaseVersion.Contains("-beta.");
+    internal static string AppTitle
+    {
+        get { return "Relay Workbench · " + (Beta ? "Beta 测试版 " : "个人版 ") + BuildInfo.ReleaseVersion; }
+    }
     private static readonly string Local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
     private static readonly string Self = Path.GetFullPath(Assembly.GetExecutingAssembly().Location);
     [STAThread]

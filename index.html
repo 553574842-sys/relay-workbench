@@ -25,7 +25,7 @@
       <button class="icon-button" id="open-folder" type="button" aria-label="打开项目" title="打开项目"><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="/assets/workbench-icons.svg#folder-add"></use></svg></button>
     </div>
     <div id="projects"></div>
-    <div id="project-tasks" aria-label="最近接力" hidden></div>
+    <div id="project-tasks" aria-label="项目任务" hidden></div>
     <div class="workspace-tools">
       <button id="external-task-toggle" class="secondary" type="button" aria-haspopup="dialog" aria-controls="external-task-dialog">发现的任务</button>
       <div class="actions" id="desktop-tools" hidden>
@@ -112,7 +112,12 @@
           <span id="send-hint" aria-hidden="true"></span>
           <button id="send" class="primary icon-button" type="submit" aria-label="发送" title="发送 · Ctrl+Enter" disabled><svg class="ui-icon" aria-hidden="true" focusable="false"><use href="/assets/workbench-icons.svg#send"></use></svg></button>
         </div>
+        <div id="busy-dispatch" class="actions" hidden>
+          <span id="busy-dispatch-text" role="status"></span>
+          <button type="button" id="busy-open" class="secondary">返回处理</button>
+        </div>
         <div id="agent-dispatch" class="actions" hidden>
+          <button id="restore-write" type="button" class="secondary" hidden>恢复允许修改</button>
           <p id="agent-dispatch-text" class="muted" role="status"></p>
           <button id="agent-dispatch-setup" class="secondary" type="button">查看 Agent 设置</button>
         </div>
@@ -505,6 +510,12 @@
     <button id="review-confirm" class="primary" type="button">确认应用</button>
   </div>
 </dialog>
+<dialog id="thread-dialog" aria-labelledby="thread-heading">
+  <h2 id="thread-heading">管理任务</h2>
+  <input id="thread-name" maxlength="80" aria-label="任务名称">
+  <p id="thread-warning" class="muted" role="status"></p>
+  <div id="thread-actions" class="actions"></div>
+</dialog>
 <dialog id="project-dialog" aria-labelledby="dialog-title">
   <div class="section-bar"><h2 id="dialog-title">打开项目</h2><button id="close-folder" class="icon-button" type="button" aria-label="取消">×</button></div>
   <label for="path">粘贴代码项目的文件夹路径</label>
@@ -861,7 +872,8 @@
   </div>
 </dialog>
 <script src="/assets/markdown-it.min.js"></script>
-<script>
+<script type="module">
+  import { parseDispatch, assertImagePrompt } from '/assets/dispatch.mjs'
   const get = id => document.getElementById(id)
   const labels = { codex: 'Codex', claude: 'Claude Code', dsh: 'DeepSeek Harness', antigravity: 'Antigravity', grokbot: 'Grok Bot', localtest:'独立测试', flow:'工作流' }
   const agentSymbols = { codex: '›_', claude: 'C', dsh: 'D', antigravity: 'A', grokbot: 'G', localtest:'✓', flow:'◇' }
@@ -890,6 +902,45 @@
   let gitReviewView
   let recordsView, workflowView
   let newTaskOpen = false
+  let switchingProject = false, navigationEpoch = 0, conversationEpoch = 0
+  const blankDraft = () => ({ text: '', modeChosen: false })
+  const pendingKey = key => typeof key === 'string' && /^draft-[\da-f-]+$/.test(key)
+  const validKey = key => pendingKey(key) || (Number.isSafeInteger(key) && key > 0)
+  const threadOf = run => run.thread || run.id
+  function activeThread() { return project && projectView(project).key }
+  function openThread(key, save = true) {
+    if (!project || switchingProject) return
+    const view = projectView(project)
+    if (save) rememberProjectView()
+    conversationEpoch++
+    closeMention()
+    view.key = key
+    view.take=50
+    view.filter='active'
+    newTaskOpen = pendingKey(key)
+    view.draft = view.drafts[key] || blankDraft()
+    get('status').textContent = ''
+    restoreComposerDraft(view.draft)
+    renderTaskStart()
+    if (current) {
+      renderThread(current)
+      renderProjectTasks()
+      const thread=current.threads?.find(t=>t.id===key)
+      if (thread && current.runs.filter(r=>threadOf(r)===key).length<Math.min(50,thread.count)) void refresh()
+    }
+    persistProjectView(project,view)
+    scrollBottom()
+  }
+  let awaitingBatch
+  function followResult(result) {
+    if (result?.batch && !result.id) {
+      awaitingBatch = { project:project.id, batch:result.batch }
+      void refresh()
+      return
+    }
+    const key = result?.thread || result?.id
+    if (key) openThread(key)
+  }
   const projectViews = new Map()
   const projectTasks = get('project-tasks')
   const recordTabs = [...get('project-records').querySelectorAll('[data-records-tab]')]
@@ -975,27 +1026,107 @@
       if (selected) node.after(projectTasks)
     }
   }
-  function renderProjectTasks(relays) {
-    const recent = relays.slice(-3).reverse()
-    projectTasks.hidden = !recent.length
-    const signature = JSON.stringify(recent.map(relay => [relay.id, relay.name, relay.status]))
-    if (projectTasks.dataset.signature === signature) return
-    projectTasks.dataset.signature = signature
-    projectTasks.replaceChildren(...recent.map(relay => {
-      const title = relay.name || '接力 #' + relay.id
-      const item = button(null, () => {
+  function projectThreads(state) {
+    if (!state) return []
+    if (state.threads) return state.threads
+    const relays=state.relays.map(r=>({id:r.first,batch:r.id,title:r.name,status:r.status,state:'active',last:r.last}))
+    return relays.concat(state.runs.filter(r=>!relays.some(t=>r.id>=t.id&&r.id<=t.last))
+      .map(r=>({id:r.id,title:r.task,status:r.status,state:'active',last:r.id}))).sort((a,b)=>b.last-a.last)
+  }
+  function renderProjectTasks() {
+    if (!current || !project) { projectTasks.replaceChildren(); projectTasks.hidden=true; delete projectTasks.dataset.signature; return }
+    const view=projectView(project)
+    const threads=projectThreads(current)
+    const drafts=Object.entries(view.drafts).filter(([key,d])=>pendingKey(key) && key!==view.key && (d.text || d.handoff))
+      .map(([id,d])=>({id,title:d.text || d.title || '未发送',state:'active',status:'draft'}))
+    const filter=view.filter||'active'
+    const items=[...drafts,...threads].filter(t=>t.state===filter)
+    const cap=view.cap||10
+    const rows=items.slice(0,cap)
+    const selected=items.find(t=>t.id===view.key)
+    if (selected && !rows.includes(selected)) rows.push(selected)
+    projectTasks.hidden=!items.length && !threads.length
+    const filters=['active','archived','deleted'].filter(f=>f==='active' || f===filter || threads.some(t=>t.state===f))
+    const signature=JSON.stringify([project.id,view.key,filter,filters,items.length,rows])
+    if (signature===projectTasks.dataset.signature) return
+    projectTasks.dataset.signature=signature
+    projectTasks.replaceChildren()
+    if (filters.length>1) {
+      const tabs=element('div',null,'actions')
+      for (const f of filters) {
+        const tab=button(({active:'任务',archived:'归档',deleted:'回收站'})[f],()=>{
+          view.filter=f
+          view.cap=10
+          renderProjectTasks()
+        },'secondary')
+        tab.setAttribute('aria-pressed',String(filter===f))
+        tabs.append(tab)
+      }
+      projectTasks.append(tabs)
+    }
+    for (const task of rows) {
+      const row=element('div',null,'thread-row')
+      const title=task.title || '接力 #'+task.batch
+      const item=button(null,()=>{
+        if (sending || switchingProject) return
+        if (filter!=='active') return manageThread(task)
         if (!closeWorkflowPage()) return
         closeGitReview()
         closeRecords()
         showNavigation(false)
-        if (newTaskOpen) returnToConversation()
-        focusRelay(relay.id)
-      }, 'project-task')
-      item.dataset.state = relay.status
-      item.title = title
-      item.append(element('span', title), element('small', relayStatuses[relay.status]))
-      return item
-    }))
+        openThread(task.id)
+        if (task.batch) focusRelay(task.batch)
+      },'project-task')
+      item.dataset.state=task.status
+      item.setAttribute('aria-current',String(view.key===task.id))
+      item.title=title
+      item.append(element('span',title),element('small',task.status==='draft'?'草稿':relayStatuses[task.status]||''))
+      row.append(item)
+      if (task.status!=='draft') {
+        const more=button('…',()=>manageThread(task),'thread-menu')
+        more.setAttribute('aria-label','管理任务 '+title)
+        row.append(more)
+      }
+      projectTasks.append(row)
+    }
+    if (items.length>cap) projectTasks.append(button('加载更多任务',()=>{view.cap=cap+20;renderProjectTasks()},'secondary'))
+  }
+  function manageThread(task) {
+    const dialog=get('thread-dialog'), owner=project
+    const input=get('thread-name')
+    input.value=task.title.slice(0,80)
+    get('thread-warning').textContent=''
+    const actions=get('thread-actions')
+    actions.replaceChildren()
+    function option(label,action) {
+      const control=button(label,async()=>{
+        if (action==='delete' && control.textContent!=='确认删除') {
+          get('thread-warning').textContent='任务将移至回收站。项目记录、证据和文件保留。'
+          control.textContent='确认删除'
+          return
+        }
+        if (project!==owner) return dialog.close()
+        control.disabled=true
+        try {
+          await api('chat',{project:owner.id,id:task.id,action,name:input.value,confirm:action==='delete'})
+          dialog.close()
+          if (project===owner) {
+            const view=projectView(owner)
+            if(action==='restore') view.filter='active'
+            void refresh()
+          }
+        } catch(error) {get('thread-warning').textContent=error.message}
+        finally {control.disabled=false}
+      },action==='rename'?'primary':'secondary')
+      actions.append(control)
+    }
+    option('重命名','rename')
+    if (task.state!=='active') option('恢复','restore')
+    if (task.state==='active') option('归档','archive')
+    if (task.state!=='deleted') option('删除','delete')
+    actions.append(button('取消',()=>dialog.close(),'secondary'))
+    dialog.showModal()
+    input.select()
   }
   function showNavigation(visible) {
     get('shell').classList.toggle('with-navigation', visible)
@@ -1325,9 +1456,16 @@
     let saved
     try { saved = JSON.parse(localStorage.getItem(key)) } catch {}
     const { draft, records } = saved ?? {}
+    const keyId = validKey(saved?.key) ? saved.key : null
+    const drafts = Object.create(null)
+    for (const [id,value] of Object.entries(saved?.drafts || {})) {
+      if (!(pendingKey(id) || /^[1-9]\d*$/.test(id)) || typeof value?.text !== 'string') continue
+      drafts[id] = { text:value.text, mode:value.mode==='write'?'write':'review', modeChosen:value.modeChosen===true, suggestion:value.suggestion }
+    }
     const searchText = value => typeof value === 'string' ? value.slice(0, 400) : ''
     const view = {
-      draft: {
+      key:keyId, previous:validKey(saved?.previous) ? saved.previous : null, drafts,
+      draft: drafts[keyId] || {
         text: typeof draft?.text === 'string' ? draft.text : '',
         mode: ['review', 'write'].includes(draft?.mode) ? draft.mode : undefined,
         modeChosen: draft?.modeChosen ?? (draft?.mode === 'write'),
@@ -1344,14 +1482,20 @@
   }
 
   function persistProjectView(item, view) {
-    const { draft, records } = view
+    const { draft, records, key, previous } = view
+    if (key) {
+      if (draft.text || draft.handoff || draft.modeChosen) view.drafts[key] = draft
+      else delete view.drafts[key]
+    }
+    // Do not persist handoff credentials or excerpts in local storage.
+    const drafts = Object.fromEntries(Object.entries(view.drafts).filter(([,v]) => !v.handoff))
     try {
-      localStorage.setItem(projectViewKey(item), JSON.stringify({ records, draft: draft.handoff ? undefined : draft }))
+      localStorage.setItem(projectViewKey(item), JSON.stringify({ records,key,previous,drafts,draft: key || draft.handoff ? undefined : draft }))
     } catch {}
   }
 
   function rememberProjectView() {
-    if (!project) return
+    if (!project || switchingProject) return
     const view = projectView(project)
     view.draft = captureComposerDraft()
     if (recordsView?.project === project.id) {
@@ -1362,13 +1506,18 @@
   }
 
   async function selectProject(item, { restoreRecords = true } = {}) {
-    if (project?.id === item.id) { showNavigation(false); return }
+    if (project?.id === item.id && !switchingProject) { showNavigation(false); return }
     if (!closeWorkflowPage()) return
     closeMention()
     rememberProjectView()
     closeGitReview()
     closeRecords()
     resetDelegation(true)
+    awaitingBatch = undefined
+    const navigation = ++navigationEpoch
+    conversationEpoch++
+    switchingProject = true
+    get('conversation').inert = true
     project = item
     current = null
     agentRows=[]
@@ -1376,15 +1525,23 @@
     get('send').disabled=true
     try { await readWorkbenchSettings() }
     catch (error) {
-      if (project===item) { get('status').textContent='读取项目设置失败。'+error.message; project=null }
+      if (navigation===navigationEpoch) {
+        switchingProject=false
+        get('conversation').inert=false
+        get('status').textContent='读取项目设置失败。'+error.message
+        project=null
+      }
       return
     }
-    if (project!==item) return
+    if (navigation!==navigationEpoch) return
+    switchingProject=false
+    get('conversation').inert=false
     void readAgentSettings().catch(()=>{})
     newTaskOpen = false
-    renderProjectTasks([])
+    renderProjectTasks()
     renderTaskStart()
     const view = projectView(item)
+    newTaskOpen = pendingKey(view.key)
     get('project-tools').hidden = false
     get('project-title').textContent = projectName(item.cwd)
     get('project-title').title = item.cwd
@@ -1539,7 +1696,7 @@
           if (project?.id !== result.project.id) return
           closeGitReview()
           closeRecords()
-          if (newTaskOpen) returnToConversation()
+          followResult(result)
           await refresh()
           if (result.id) scrollBottom()
           else {
@@ -1632,6 +1789,8 @@
     if (item.target === 'report') return openReportPage(item.id)
     const run = await projectRun(item.project, item.run ?? item.id)
     if (project?.id !== item.project) return
+    const target=current?.runs.find(r=>r.id===run.id)
+    if (target) openThread(threadOf(target))
     get('run-' + run.id)?.scrollIntoView({ block: 'nearest' })
     showPanel(run, opener)
   }
@@ -2442,8 +2601,9 @@
     get('agent-detail').replaceChildren()
     get('agent-results').replaceChildren()
     dialog.showModal()
-    api('instance').then(({bundle,sourceVersion}) => {
-      get('build-version').textContent = '版本 ' + bundle.slice(0,12) + ' · 源码 ' + sourceVersion.slice(0,10) +
+    api('instance').then(({bundle,sourceVersion,version}) => {
+      const channel=!version?'源码运行':version.includes('-beta.')?'Beta 测试版 · 独立测试数据':'个人版 · 本机项目数据'
+      get('build-version').textContent = channel+' · '+(version||bundle.slice(0,12)) + ' · 源码 ' + sourceVersion.slice(0,10) +
         (sourceVersion.endsWith('+local') ? ' + 本地改动' : '')
       get('build-version').title = bundle + ' / ' + sourceVersion
     }).catch(() => { get('build-version').textContent = '版本暂不可用' })
@@ -2477,10 +2637,10 @@
   get('empty-open').onclick = openFolder
   get('empty-agents').onclick = () => openAgentSetup()
   function renderTaskStart() {
-    const show = Boolean(project && (newTaskOpen || (current && !current.runs.length && !current.relays.length)))
+    const show = Boolean(project && (newTaskOpen || (current && !activeThread() && !current.relays.some(r=>r.status==='running'))))
     get('conversation').dataset.taskStart = String(show)
     get('task-start').hidden = !show
-    get('task-back').hidden = !newTaskOpen || !current || (!current.runs.length && !current.relays.length)
+    get('task-back').hidden = !newTaskOpen || !current || (!current.runs.length && !current.relays.length && !projectView(project).previous)
     get('compose-project').hidden = !show
     renderDraftActions()
   }
@@ -2509,17 +2669,22 @@
     input.dispatchEvent(new Event('input',{bubbles:true}))
   }
   function returnToConversation() {
-    newTaskOpen = false
-    renderTaskStart()
-    scrollBottom()
+    if (!newTaskOpen) return
+    const view = projectView(project)
+    const visible=projectThreads(current).filter(t=>t.state==='active')
+    const key = (pendingKey(view.previous) && view.drafts[view.previous] || visible.some(t=>t.id===view.previous)) ? view.previous : visible[0]?.id
+    if (key) openThread(key)
   }
   get('new-task').onclick = () => {
     if (!project) return openFolder()
-    if (!closeWorkflowPage()) return
+    if (sending || switchingProject || !closeWorkflowPage()) return
     closeGitReview()
     closeRecords()
     showNavigation(false)
-    newTaskOpen = true
+    const view = projectView(project)
+    if (!view.key && (get('message').value || handoff)) view.key = 'draft-'+crypto.randomUUID()
+    if (view.key && (!newTaskOpen || get('message').value || handoff)) view.previous=view.key
+    openThread('draft-'+crypto.randomUUID())
     resetBlankComposerMode()
     if (!get('message').value && !handoff) {
       const {presetAgent,presetTask} = workbenchSettings
@@ -3319,6 +3484,30 @@
     void call('status')
   }
 
+  // Transient form text stays in this window. Never save tokens or submitted replies.
+  const formDrafts = new Map()
+  function keepFormDraft(field,kind,owner,id,version='') {
+    const key=JSON.stringify([panePrefix,'form',kind,owner,id])
+    const initial=field.value
+    let saved=formDrafts.get(key)
+    try { saved??=JSON.parse(sessionStorage.getItem(key)) } catch {}
+    const clear=()=>{
+      formDrafts.delete(key)
+      try { sessionStorage.removeItem(key) } catch {}
+    }
+    if (saved?.version===version && typeof saved.text==='string') field.value=saved.text
+    else if (saved) {
+      clear()
+      if (kind==='reason') get('review-arbitration').append(element('small','快照已更新，请重新核对后填写理由。','muted'))
+    }
+    field.addEventListener('input',()=>{
+      if(field.value===initial) return clear()
+      const value={text:field.value,version}
+      formDrafts.set(key,value)
+      try { sessionStorage.setItem(key,JSON.stringify(value)) } catch {}
+    })
+    return clear
+  }
   async function launchFlow(id,input,origin) {
     const body={project:origin,id,input}
     const detail=await api('workflows',{...body,action:'flow-preview'})
@@ -3345,21 +3534,27 @@
         section.append(list)
       }
       const actions = element('div', null, 'actions')
-      let input
+      let input,clearInput
       if(item.canvas?.inputs) {
         const label=element('label','本次输入 · 不改变模板默认值')
         input=element('textarea')
         input.value=JSON.stringify(item.canvas.inputs,null,2)
-        input.rows=3
+        input.rows=5
+        input.spellcheck=false
+        label.className='panel-fields flow-fields'
+        input.setAttribute('aria-label','本次输入')
+        const original=input.value
+        clearInput=keepFormDraft(input,'workflow',view.project,item.id,original)
         label.append(input)
-        section.append(label)
+        section.append(label,button('恢复模板默认值',()=>{input.value=original;clearInput()},'secondary'))
       }
       const run = button('运行分工', async () => {
         run.disabled = true
         try {
           const result=input ? await launchFlow(item.id,JSON.parse(input.value),view.project) :
             await action('workflows', { action: 'run', id: item.id }, 'workflow-error')
-          if (result && workflowView === view) returnToConversationAfterRun()
+          if (result) clearInput?.()
+          if (result && workflowView === view) returnToConversationAfterRun(result)
         } catch(error) {
           get('workflow-error').textContent=error instanceof SyntaxError?'请检查本次输入的 JSON 格式。':error.message
         } finally {run.disabled=false}
@@ -3368,6 +3563,7 @@
         if (remove.textContent === '删除') { remove.textContent = '确认删除'; return }
         const result = await action('workflows', { action: 'delete', id: item.id }, 'workflow-error')
         if (result && workflowView === view) {
+          clearInput?.()
           if (editingWorkflow === item.id) editWorkflow()
           renderWorkflows(view, result)
         }
@@ -3438,8 +3634,9 @@
     showWorkflowPane(view, 'templates')
   }
 
-  function returnToConversationAfterRun() {
+  function returnToConversationAfterRun(result) {
     if (!closeWorkflowPage()) return
+    followResult(result)
     closeGitReview()
     closeRecords()
     void refresh()
@@ -3623,10 +3820,10 @@
     planLock(true)
     get('delegation-status').textContent='正在核对连接和权限…'
     try {
-      await api('delegation',{action:'dispatch',token:plan.token,project:plan.project,confirm:true,steps})
+      const result=await api('delegation',{action:'dispatch',token:plan.token,project:plan.project,confirm:true,steps})
       if(plan!==proposal) return
       resetDelegation(true)
-      returnToConversationAfterRun()
+      returnToConversationAfterRun(result)
     } catch(error) {
       if(plan!==proposal) return
       dispatching=false
@@ -3867,11 +4064,11 @@
     get('review-revise-error').textContent = ''
     updateGitReviewState(view)
     try {
-      await api('relay/revise', { project: view.project, id: view.relay.id, token: view.review.token, notes })
+      const result=await api('relay/revise', { project: view.project, id: view.relay.id, token: view.review.token, notes })
       try { sessionStorage.removeItem(view.noteKey) } catch {}
       if (gitReviewView === view) {
         closeGitReview()
-        if (newTaskOpen) returnToConversation()
+        followResult(result)
       }
       refresh()
     } catch (error) {
@@ -3957,11 +4154,14 @@
     note.id='review-reason'
     note.setAttribute('aria-label','保留当前改动的理由')
     note.placeholder='填写保留当前改动的理由'
+    note.rows=4
+    const clearReason=keepFormDraft(note,'reason',view.project,view.relay.id,issue.snapshot)
     const save=button('记录理由，暂不应用',async()=>{
       if(!note.value.trim()){note.focus();status.textContent='请先填写理由。';return}
       save.disabled=true
       try {
         const result=await api('relay/resolve',{project:view.project,id:view.relay.id,token:view.review.token,snapshot:issue.snapshot,confirm:true,note:note.value})
+        clearReason()
         if(gitReviewView!==view)return
         view.review.arbitration=result
         renderArbitration(view)
@@ -4307,8 +4507,8 @@
     const spotlight = get('current-relay')
     const relay = relays.findLast(item => item.status === 'running') ||
       relays.findLast(item => item.status === 'waiting' || item.resume?.gate) || relays.findLast(item => item.status === 'paused')
-    const open = current?.todos.filter(todo => todo.state === 'open') || []
-    const last = current?.runs.at(-1)
+    const open = current?.todos.filter(todo => todo.state === 'open' && current.runs.some(run=>run.id===todo.source && threadOf(run)===activeThread())) || []
+    const last = current?.runs.findLast(run=>threadOf(run)===activeThread())
     const recap = !relay && last && last.status !== 'running' && open.length
     spotlight.hidden = !relay && !recap
     const signature = relay ? JSON.stringify([relay.id, relay.name, relay.status, relay.attempt, relay.parallel, relay.isolated,
@@ -4407,12 +4607,15 @@
   function grokBotHandoff(run) {
     const origin = project.id
     const fields = { project: origin, id: run.id }
-    const section = element('div')
+    const section = element('div',null,'panel-fields grok-handoff')
+    const details = element('details')
+    details.hidden = true
+    details.append(element('summary','查看任务草稿'))
     const feedback = element('p', '', 'muted')
     feedback.setAttribute('role', 'status')
     const draft = element('textarea')
     draft.readOnly = true
-    draft.hidden = true
+    details.append(draft)
     draft.rows = 4
     draft.setAttribute('aria-label', 'Grok Bot 任务草稿')
     const reply = element('textarea')
@@ -4420,11 +4623,15 @@
     reply.maxLength = 20000
     reply.placeholder = '粘贴 Grok Bot 回复'
     reply.setAttribute('aria-label', reply.placeholder)
+    const clearReply=keepFormDraft(reply,'grok',origin,run.id,run.created)
+    const replyLabel=element('label','Grok Bot 回复')
+    replyLabel.append(reply)
     const copy = button('复制任务草稿', async () => {
       try {
         await navigator.clipboard.writeText(draft.value)
         feedback.textContent = '已复制完整草稿，可粘贴到 Grok Bot。'
       } catch {
+        details.open=true
         draft.focus()
         draft.select()
         feedback.textContent = '草稿已选中，按 Ctrl+C 复制。'
@@ -4436,7 +4643,7 @@
       try {
         const result = await api('grokbot', { ...fields, action: 'open' })
         draft.value = result.task
-        draft.hidden = false
+        details.hidden = false
         copy.hidden = false
         feedback.textContent = result.prefilled ? '请在 Grok Bot 核对并发送。若没有自动填入，可复制下方草稿。'
           : '任务超过链接的字数限制，请复制下方完整草稿到 Grok Bot 后发送。'
@@ -4452,13 +4659,14 @@
       submit.disabled = blocked.disabled = true
       try {
         await api('grokbot', { ...fields, action, output: reply.value })
+        clearReply()
         if (project?.id === origin) await refresh()
       } catch (error) {
         feedback.textContent = error.message
         submit.disabled = blocked.disabled = false
       }
     }
-    const submit = button('导入回复并继续', () => complete('result'))
+    const submit = button('导入回复并继续', () => complete('result'),'primary')
     const blocked = button('标记无法完成', () => complete('blocked'), 'secondary')
     const routine=button('例程自动交接',async()=>{
       routine.disabled=true
@@ -4502,7 +4710,11 @@
     const actions = element('div', null, 'actions')
     actions.append(submit, blocked)
     if(run.grokDesktop===false) section.append(routine, feedback, blocked)
-    else section.append(open, routine, copy, feedback, draft, reply, actions)
+    else {
+      const tools=element('div',null,'actions')
+      tools.append(open,routine,copy)
+      section.append(tools,feedback,details,replyLabel,actions)
+    }
     return section
   }
 
@@ -4830,15 +5042,55 @@
     }
   }
 
+  function renderThread(state) {
+    const view=projectView(project)
+    const chat=get('chat')
+    const runs=state.runs.filter(run=>threadOf(run)===view.key)
+    const relays=state.relays.filter(relay=>relay.first===view.key || runs.some(run=>run.relayId===relay.id))
+    const count=state.threads?.find(t=>t.id===view.key)?.count||0
+    const older=get('older-messages')
+    if (count<=runs.length) older?.remove()
+    else if (!older) {
+      const more=button('加载更早的消息',async()=>{
+        view.take=(view.take||50)+50
+        const height=chat.scrollHeight,offset=chat.scrollTop
+        await refresh()
+        if (view.key===activeThread()) chat.scrollTop=offset+chat.scrollHeight-height
+      },'secondary')
+      more.id='older-messages'
+      chat.prepend(more)
+    }
+    renderCurrentRelay(relays)
+    const keep = new Set(runs.map(run=>run.id))
+    for (const [id, entry] of runElements) {
+      if (!keep.has(id)) { entry.node.remove(); runElements.delete(id) }
+    }
+    const relayIds = new Set(relays.map(relay=>relay.id))
+    for (const [id, entry] of relayElements) {
+      if (!relayIds.has(id)) { entry.node.remove(); relayElements.delete(id) }
+    }
+    let anchor = null
+    for (let i=runs.length-1; i>=0; i--) {
+      const node = row(runs[i])
+      if (!node.isConnected) chat.insertBefore(node,anchor)
+      anchor=node
+    }
+    for (const relay of relays) {
+      const card = relayCard(relay)
+      if (!card.isConnected) chat.insertBefore(card,runElements.get(relay.first)?.node || anchor)
+    }
+  }
+
   async function refresh() {
-    if (!project) return
+    if (!project || switchingProject) return
     if (updating) { refreshQueued = true; return }
     updating = true
     const id = project.id
-    const epoch = constraintEpoch
+    const epoch = constraintEpoch, navigation = navigationEpoch
     try {
-      const next = await api('state?project=' + id)
-      if (project.id !== id) return
+      const selection=activeThread()
+      const next = await api('state?project=' + id + (Number.isSafeInteger(selection)?'&thread='+selection+'&take='+(projectView(project).take||50):''))
+      if (navigation !== navigationEpoch || project?.id !== id) return
       if (epoch !== constraintEpoch) { refreshQueued = true; return }
       const chat = get('chat')
       const nearBottom = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 75
@@ -4850,9 +5102,19 @@
       waiting.hidden = !next.waitingCount && !next.unread
       waiting.textContent = next.waitingCount ? next.waitingCount + ' 待确认' : next.unread ? next.unread + ' 未读' : ''
       get('open-notices').textContent = next.unread ? '通知 · '+next.unread : '通知'
+      const view=projectView(project)
+      const launched=awaitingBatch?.project===id && next.relays.find(item=>item.id===awaitingBatch.batch)
+      if (launched?.first) { awaitingBatch=undefined; openThread(launched.first) }
+      const active=projectThreads(next).filter(t=>t.state==='active')
+      if (view.key && Number.isSafeInteger(view.key) && selection===view.key && next.threads && !active.some(t=>t.id===view.key)) {
+        view.previous=null
+        openThread(active[0]?.id || 'draft-'+crypto.randomUUID())
+      }
+      if (!view.key && active.length) view.key=active[0].id
+      if (selection!==view.key && active.some(t=>t.id===view.key && !next.runs.some(r=>threadOf(r)===view.key))) refreshQueued=true
       renderTaskStart()
-      renderProjectTasks(next.relays)
-      renderCurrentRelay(next.relays)
+      renderProjectTasks()
+      renderThread(next)
       if (gitReviewView) {
         const relay = next.relays.find(item => item.id === gitReviewView.relay.id)
         if (relay) {
@@ -4860,38 +5122,7 @@
           if (gitReviewView.review) updateGitReviewState(gitReviewView)
         }
       }
-      if (!next.runs.length && !next.relays.length) {
-        if (!chat.querySelector('.empty')) {
-          const empty = element('div', null, 'empty')
-          const mark = element('img', null, 'mark')
-          mark.src = '/assets/relay-logo.png'
-          mark.alt = ''
-          empty.append(mark, element('h2', '给这个项目发第一条任务'), element('p', '在下方写任务，用 @ 指定谁来做。进度和回复会出现在这里。'))
-          chat.replaceChildren(empty)
-        }
-      }
-      else {
-        if (!runElements.size) chat.replaceChildren()
-        const keep = new Set(next.runs.map(run => run.id))
-        for (const [id, entry] of runElements) {
-          if (!keep.has(id)) { entry.node.remove(); runElements.delete(id) }
-        }
-        for (const run of next.runs) {
-          const entry = row(run)
-          if (!entry.isConnected) chat.append(entry)
-        }
-        const relayIds = new Set(next.relays.map(relay => relay.id))
-        for (const [id, entry] of relayElements) {
-          if (!relayIds.has(id)) { entry.node.remove(); relayElements.delete(id) }
-        }
-        const firstRun = runElements.get(next.runs[0]?.id)?.node || null
-        for (const relay of next.relays) {
-          const card = relayCard(relay)
-          const anchor = runElements.get(relay.first)?.node || runElements.get(relay.last)?.node || firstRun
-          if (!card.isConnected) chat.insertBefore(card, anchor)
-        }
-      }
-      get('send').disabled = sending || next.runs.some(run => run.status === 'running') || next.relays.some(relay => relay.status === 'running')
+      renderAgentDispatch()
       renderTodos(next.todos)
       renderConstraints(next.constraints)
       if (selectedRun) {
@@ -5026,20 +5257,70 @@
     if (['failed','issue'].includes(row.connection.status)) return connectionStatuses[row.connection.status]
   }
 
+  let loweredMode=false
   function renderAgentDispatch() {
-    const targets = [...new Set(get('message').value.split(/\s*(?:[-=]>|→|[，,；;。、\n]|然后|接着|再|最后)\s*(?=(?:让\s*)?@)/)
-      .map(part => mentionedAgent(part.replace(/^\s*(?:先\s*)?让\s*/, ''))).filter(Boolean))]
-    const issues = targets.flatMap(agent => {
-      const status = workbenchSettings['access_'+agent]==='off' ? '当前项目已停用' : agentDispatchIssue(agentRows.find(entry => entry.agent === agent))
-      return status ? [{ agent, text: labels[agent] + ' · ' + status }] : []
-    })
-    const text = issues.map(entry => entry.text).join('；')
-    if (text === dispatchSignature) return
-    dispatchSignature = text
-    get('agent-dispatch').hidden = !text
-    get('agent-dispatch-text').textContent = text
-    const selected = issues[0]
-    get('agent-dispatch-setup').onclick = selected ? () => openAgentSetup(selected.agent) : null
+    const text=get('message').value.trim()
+    const mode=get('mode')
+    const main=mentionedAgent(text)
+    const tips=[], issues=[]
+    let steps=[], blocked=false
+    if (text && !handoff?.todo) {
+      try {
+        if (main==='midjourney') assertImagePrompt(text.replace(mentionPrefix,''))
+        steps=parseDispatch({message:text,mode:mode.value})
+      } catch (error) {
+        blocked=true
+        if(text.includes('→') || /midjourney|一次自动接力/i.test(text+error.message)) tips.push(error.message)
+        else if (!main && !get('agent-picker').open) tips.push('请先用 @ 选择 Agent。')
+      }
+    }
+    const targets=new Set(steps.length?steps.map(s=>s.agent):[main].filter(Boolean))
+    for (const agent of targets) {
+      if (agent==='midjourney') continue
+      const row=agentRows.find(entry=>entry.agent===agent)
+      const disabled=workbenchSettings['access_'+agent]==='off'
+      const status=disabled?'当前项目已停用':agentDispatchIssue(row)
+      if (status) issues.push({agent,text:labels[agent]+' · '+status})
+      if (disabled || (row && !row.launcher.available && row.connection.status!=='routine')) blocked=true
+    }
+    if (steps.length>1) {
+      tips.push(steps.map(s=>labels[s.agent]+' '+(s.mode==='write'?'可修改':'只读')).join(' → '))
+      if (steps.slice(1).some(s=>!/(?:修改|修复|新增|删除|重构)(?:后|意见|建议|计划|方案|记录|痕迹|的|是否)/.test(s.task) && /(?:^|请|负责|并|帮我)\s*(?:修改|写入|修复|新增|删除|重构|改代码|更新文件|edit\b|fix\b|write\b)/i.test(s.task))) {
+        tips.push('后续步骤只读。请把修改放在第一棒，或在工作流画布逐步设置权限。')
+        blocked=true
+      }
+    }
+    mode.querySelector('option[value="write"]').textContent=steps.length>1?'仅首棒允许修改':'允许修改'
+    if (targets.has('grokbot')) {
+      const action=steps.some(s=>s.agent==='grokbot' && /下载|上传|执行命令|写入文件|修改文件|删除文件|安装软件|download\b|upload\b/i.test(s.task) && !/只读|审查|评估|如何|检查|分析|方案|建议|禁止|不要|请勿/.test(s.task))
+      tips.push(action?'Grok Bot 无法下载或操作文件。请改为咨询，或手动选择能执行此任务的 Agent。':'Grok Bot 仅支持只读审查，需要导入回复。')
+      if(action) blocked=true
+    }
+    const restore=loweredMode && !mode.querySelector('option[value="write"]').disabled && !handoff
+    if (restore) tips.push('上一个 Agent 只读，当前仍为只读。')
+    get('restore-write').hidden=!restore
+    const notice=[...issues.map(s=>s.text),...tips].join(' · ')
+    get('agent-dispatch').hidden=!notice
+    if (dispatchSignature!==notice) get('agent-dispatch-text').textContent=notice
+    dispatchSignature=notice
+    const setup=get('agent-dispatch-setup')
+    setup.hidden=!issues.length
+    setup.onclick=issues.length?()=>openAgentSetup(issues[0].agent):null
+
+    const busy=current?.runs.find(r=>r.status==='running')
+    const relay=current?.relays.find(r=>r.status==='running')
+    const owner=busy ? threadOf(busy) : relay?.first
+    const hidden=Boolean((busy||relay) && (!owner || owner!==activeThread()))
+    get('busy-dispatch').hidden=!hidden
+    if(hidden) {
+      const reason=busy?.awaitingGrokBot?'等待导入 Grok Bot 回复':busy?.approval?'等待批准': '正在运行'
+      get('busy-dispatch-text').textContent=(busy?'运行 #'+busy.id:'接力 #'+relay.id)+' '+reason+'，处理后才能发送。'
+      get('busy-open').onclick=()=>{
+        if(owner) openThread(owner)
+        else if (relay) void showWorkflowCanvas(undefined,relay.id,relay.name)
+      }
+    }
+    get('send').disabled=Boolean(!project || !current || switchingProject || sending || busy || relay || blocked)
   }
 
   function syncComposer() {
@@ -5052,7 +5333,10 @@
     const mode = get('mode')
     const readOnly = target === 'grokbot' || target === 'midjourney' || ['off','review'].includes(workbenchSettings['access_'+target])
     mode.querySelector('option[value="write"]').disabled = readOnly
-    if (readOnly) mode.value = 'review'
+    if (readOnly && mode.value==='write') {
+      loweredMode=true
+      mode.value = 'review'
+    } else if (mode.value==='write' || !get('message').value.trim()) loweredMode=false
     mode.dataset.write = String(mode.value === 'write')
     get('mode').parentElement.querySelector('use').setAttribute('href','/assets/workbench-icons.svg#' + (mode.value === 'write' ? 'compose' : 'eye'))
     if(handoff?.context) updateHandoffPreview()
@@ -5061,10 +5345,10 @@
   }
 
   function suggestionTarget() {
-    if (!workbenchSettings.suggestions) return null
+    if (!workbenchSettings.suggestions || switchingProject || newTaskOpen) return null
     if (!project || current?.project.id !== project.id || current.runs.some(run => run.status === 'running')) return null
     const run = current.runs.at(-1)
-    if (!run || !['done', 'failed'].includes(run.status)) return null
+    if (!run || threadOf(run)!==activeThread() || !['done', 'failed'].includes(run.status)) return null
     const todos = current.todos.filter(todo => todo.state === 'open')
     if (run.status === 'failed' && !todos.some(todo => todo.relay_failure && todo.source === run.id)) return null
     const version = current.constraintsVersion
@@ -5131,7 +5415,12 @@
     matchMention()
   }
   get('message').onfocus = () => { void readAgentSettings().catch(() => {}) }
-  get('mode').onchange = () => { composerModeChosen = true; syncComposer() }
+  get('mode').onchange = () => { loweredMode=false; composerModeChosen = true; syncComposer() }
+  get('restore-write').onclick=()=>{
+    if (get('mode').querySelector('option[value="write"]').disabled) return
+    get('mode').value='write'
+    get('mode').onchange()
+  }
 
   function resetBlankComposerMode() {
     if (get('message').value.trim() || handoff) return
@@ -5149,6 +5438,7 @@
   }
 
   function restoreComposerDraft(draft) {
+    loweredMode=false
     handoff = draft.handoff
     const proof=draft.suggestion
     adoptedDraft=Number.isSafeInteger(proof?.run) && typeof proof.token==='string' && /^[a-f0-9]{64}$/.test(proof.token)
@@ -5237,8 +5527,9 @@
     const projectId = project.id
     const priorHandoff = handoff
     const original = input.value
+    const epoch = conversationEpoch
     const preview = await action('preview', { message, handoff: run.id })
-    if (!preview?.report || project?.id !== projectId || input.value !== original || handoff !== priorHandoff || !closeWorkflowPage()) return
+    if (epoch!==conversationEpoch || !preview?.report || project?.id !== projectId || input.value !== original || handoff !== priorHandoff || !closeWorkflowPage()) return
     get('handoff-allow-read').checked = false
     handoff = { source: run.id, context: true, token: preview.token, draft: message }
     input.placeholder = messagePlaceholder
@@ -5267,8 +5558,9 @@
       return
     }
     const id = project.id
+    const epoch = conversationEpoch
     const preview = await action('todo', { id: item.id, action: 'preview-resume' }, errorTarget)
-    if (!preview || project?.id !== id || input.value.trim() || handoff || !closeWorkflowPage()) return
+    if (epoch!==conversationEpoch || !preview || project?.id !== id || input.value.trim() || handoff || !closeWorkflowPage()) return
     handoff = { todo: item.id, source: preview.source, token: preview.token, previousMode: get('mode').value }
     if(suggestionJob?.run===preview.source)adoptSuggestion(suggestionJob)
     input.placeholder = '可补充要求，点击发送继续修复'
@@ -5316,12 +5608,14 @@
   }
   get('composer').onsubmit = async event => {
     event.preventDefault()
+    renderAgentDispatch()
     if (!project || sending || get('send').disabled) return
     const input = get('message')
     const sent = input.value
     const suggestion = draftSuggestion()
     const origin = project
     const projectId = origin.id
+    const originKey = activeThread(), epoch = conversationEpoch
     sending = true
     get('send').disabled = true
     refreshSuggestion()
@@ -5337,10 +5631,11 @@
         if(handoff===draft) get('handoff-preview').open=true
         return
       }
+      if (epoch!==conversationEpoch || switchingProject) return
       const result = manualImage ? await action('flow/image-task',{prompt:sent.trimStart().replace(mentionPrefix,'')})
         : handoff?.todo
         ? await action('todo', { action: 'resume', id: handoff.todo, source: handoff.source, token: handoff.token, note: sent, mode, suggestion })
-        : await action('run', { message: sent, suggestion, handoff: handoff?.source, handoffReport: handoff?.context ? handoffReport() : undefined,
+        : await action('run', { message: sent, suggestion, thread: Number.isSafeInteger(originKey) ? originKey : undefined, handoff: handoff?.source, handoffReport: handoff?.context ? handoffReport() : undefined,
           allowRead:Boolean(handoff?.context && get('handoff-allow-read').checked), previewToken: handoff?.token, branch: handoff?.branch, mode })
       const inspection=previewDrafts.get(projectId)
       if(result?.id&&inspection&&sent.includes(inspection.message.split('\n').at(-1))) {
@@ -5348,21 +5643,21 @@
         previewDrafts.delete(projectId)
         void refresh()
       }
-      if (result && project.id === projectId) {
+      if (result && epoch===conversationEpoch && project?.id === projectId) {
         adoptedDraft=undefined
         if (input.value === sent) input.value = ''
         clearHandoff()
         resetBlankComposerMode()
         rememberProjectView()
-        returnToConversation()
+        followResult(result)
       } else if (result) {
         const view = projectView(origin)
-        if (view.draft.handoff === draft) {
+        if (view.key === originKey && view.draft.handoff === draft) {
           const text = view.draft.text === sent ? '' : view.draft.text
           view.draft = { text, mode: draft?.todo ? draft.previousMode : view.draft.mode, modeChosen: Boolean(text && view.draft.modeChosen) }
           persistProjectView(origin, view)
         }
-      } else if (draft?.context && project.id === projectId && handoff === draft) {
+      } else if (draft?.context && project?.id === projectId && handoff === draft) {
         await readHandoffPreview(draft)
         get('handoff-preview').open = true
       }

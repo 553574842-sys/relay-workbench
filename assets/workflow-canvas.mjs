@@ -890,16 +890,15 @@ async function save(run) {
     $('canvas-result').textContent = '已保存'
     if (run) {
       if(items.find(item=>item.id===session.id)?.canvas?.inputs) {
-        if(!await session.launchFlow(session.id,undefined,session.project)) return
-      } else await session.api('workflows', { project: session.project, action: 'run', id: session.id })
-      launched = true
+        launched=await session.launchFlow(session.id,undefined,session.project)
+      } else launched=await session.api('workflows', { project: session.project, action: 'run', id: session.id })
     }
   } catch (error) { $('canvas-error').textContent = error.message }
   finally {
     saving = false
     for (const id of ['canvas-save', 'canvas-run', 'canvas-mode-edit', 'canvas-mode-run']) $(id).disabled = false
   }
-  if (launched) session.onRun()
+  if (launched) session.onRun(launched)
 }
 
 export function canLeaveCanvas() {

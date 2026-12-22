@@ -500,8 +500,8 @@ test('source changes refresh agent sessions and filter paraphrases from recall, 
   const memo=(action,data)=>api('project-memory',{project,action,...data})
   const message='@Codex 草稿备份多久自动归档'
   const preview=(extra={})=>api('preview',{project,message,mode:'review',...extra})
-  const run=async(text=message)=>{
-    const {id}=await api('run',{project,message:text,mode:'review'})
+  const run=async(text=message,thread)=>{
+    const {id}=await api('run',{project,message:text,mode:'review',thread})
     for(let i=0;i<100;i++){
       const row=(await read()).runs.find(r=>r.id===id)
       if(row?.status==='done') return row
@@ -516,10 +516,11 @@ test('source changes refresh agent sessions and filter paraphrases from recall, 
   await run('@Claude 柑橘颜色')
   const first=await run()
   assert.match(first.output,/第十七天/)
-  assert.match((await run()).output,/复用会话/)
+  assert.match((await run(message,first.id)).output,/复用会话/)
   await api('history',{project,action:'summarize'})
   await todo('complete',{id})
-  const closed=await run()
+  const closed=await run(message,first.id)
+  assert.equal(closed.thread,first.id)
   assert.doesNotMatch(closed.output,/复用会话/)
   const parts=JSON.parse(closed.context)
   assert.deepEqual(parts.flatMap(x=>x.retrievedMemory||[]).find(x=>x.kind==='memory').sources,
@@ -544,6 +545,10 @@ test('source changes refresh agent sessions and filter paraphrases from recall, 
   assert.doesNotMatch((await preview()).context,/17 天|23 天|第十七天/)
   assert.match((await api('history?project='+project)).summaries[0].summary,/第十七天/)
   assert.match((await read()).runs.find(r=>r.id===first.id).output,/第十七天/)
+  const fresh=await run()
+  assert.notEqual(fresh.thread,first.id)
+  assert.match((await run(message,fresh.id)).output,/复用会话/)
+  assert.doesNotMatch((await run()).output,/复用会话/)
 })
 
 test('review disagreement needs a separate decision scoped to the final Git snapshot',async()=>{
