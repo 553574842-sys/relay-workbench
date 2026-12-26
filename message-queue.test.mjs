@@ -49,6 +49,17 @@ function setup(t) {
   return {db,control,queue,view,change,add,finish,chats}
 }
 
+test('invalid Grok queue additions and edits never replace the last valid message',t=>{
+  const {change,view}=setup(t)
+  const data={message:'@GrokBot 请下载最新文件并检查',mode:'review',anchor:1}
+  assert.throws(()=>change('add',data),/无法下载或操作文件/)
+  assert.equal(view(),undefined)
+  change('add',{...data,message:'@GrokBot 请检查下载页面'})
+  const original=view()
+  assert.throws(()=>change('edit',{...data,id:original.items[0].id}),/无法下载或操作文件/)
+  assert.deepEqual(view(),original)
+})
+
 test('queue scopes edits, preserves permissions and claims each turn exactly once',async t=>{
   const {queue,change,add,view,control,finish,chats}=setup(t)
   add('one')

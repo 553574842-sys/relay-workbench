@@ -218,6 +218,7 @@ function moveCard(header, card, id, node) {
     if (header.dataset.dragged) { delete header.dataset.dragged; return }
     selected = id
     draw()
+    cards.querySelector('[data-selected=true]')?.scrollIntoView({block:'nearest',inline:'nearest'})
   }
   header.onkeydown = event => {
     const moves = { ArrowLeft: [-20, 0], ArrowRight: [20, 0], ArrowUp: [0, -20], ArrowDown: [0, 20] }

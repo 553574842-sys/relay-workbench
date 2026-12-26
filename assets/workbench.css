@@ -449,8 +449,8 @@ dialog #folder { margin-top: 8px; }
   #agent-dialog > .section-bar { padding: 10px 12px; }
   .settings-rail { padding: 9px 12px 0; }
   #settings-search { margin-bottom: 6px; }
-  .settings-tabs { display: flex; overflow-x: auto; padding-bottom: 7px; }
-  .settings-tabs button { padding: 4px 9px; }
+  .settings-tabs { display: flex; flex-wrap:wrap; padding-bottom: 7px; }
+  .settings-tabs button { padding: 4px 6px; }
   .settings-content { padding: 14px; }
   .scope-row { gap: 4px; }
   .scope-row select { width: 100%; }
@@ -610,6 +610,14 @@ dialog #folder { margin-top: 8px; }
   #current-relay { max-height:34dvh; padding-top:5px; }
   #chat { padding-block:10px; }
   #composer { padding-bottom:8px; }
+  #conversation:has(.approval) #message:not(:focus) { min-height:40px; max-height:calc(1lh + 16px); padding-block:8px; }
+  #conversation:has(.approval) #message-queue { max-height:46px; }
+  #conversation:has(.approval) #current-relay { max-height:16dvh; }
+  #chat:has(.approval) { container-type:size; }
+  .approval { padding:6px 10px; }
+  .approval pre { max-height:clamp(42px, 100cqh - 116px, 160px); margin-block:4px; padding:6px; }
+  .approval .actions { margin-top:4px; }
+  #chat:has(.approval) + #latest-message { justify-self:end; margin-right:12px; }
 }
 @media (max-width:620px) {
   #task-center { padding:16px 12px 10px; }

@@ -883,7 +883,7 @@
 </dialog>
 <script src="/assets/markdown-it.min.js"></script>
 <script type="module">
-  import { parseDispatch, assertImagePrompt } from '/assets/dispatch.mjs'
+  import { parseDispatch, assertImagePrompt, grokActionError } from '/assets/dispatch.mjs'
   const get = id => document.getElementById(id)
   const labels = { codex: 'Codex', claude: 'Claude Code', dsh: 'DeepSeek Harness', antigravity: 'Antigravity', grokbot: 'Grok Bot', localtest:'独立测试', flow:'工作流' }
   const agentSymbols = { codex: '›_', claude: 'C', dsh: 'D', antigravity: 'A', grokbot: 'G', localtest:'✓', flow:'◇' }
@@ -892,7 +892,7 @@
   const relayStatuses = { ...statuses, approval: '等待批准', stopping: '正在停止', queued: '等待上一棒', skipped: '未执行',
     waiting_external: '等待导入回复',
     waiting: '等你确认', confirmed: '已确认', rejected: '未通过', revised: '已交回返工', paused: '可继续接力' }
-  let project, current, handoff, selectedRun, panelOpener, updating = false, refreshQueued = false, sending = false, todoVersion = ''
+  let project, current, handoff, selectedRun, panelOpener, refreshJob, sending = false, todoVersion = ''
   let todoFilter = 'open', todoBack, todoSourceRequest
   let suggestionJob, dismissedSuggestion
   let editingConstraint, savingConstraint = false, constraintEpoch = 0
@@ -921,6 +921,7 @@
   function openThread(key, save = true) {
     if (!project || switchingProject) return
     const view = projectView(project)
+    if (selectedRun && view.key !== key) hidePanel()
     if (save) rememberProjectView()
     conversationEpoch++
     closeMention()
@@ -1803,7 +1804,10 @@
       openThread(key)
       const box=item.target==='queue'?get('message-queue'):get('run-'+id)
       const control=box?.querySelector('.approval, .grok-handoff textarea:not([readonly]), .recovery-resume, .queue-row button') || box
-      control?.scrollIntoView({block:'center'})
+      // Keep both decisions in view even when the command itself needs scrolling.
+      const reveal = control?.matches('.approval') && control.offsetHeight > messages.clientHeight
+        ? control.querySelector('.actions') : control
+      reveal?.scrollIntoView({block:'center'})
       if(control) {
         if(!control.matches('button,textarea')) control.tabIndex=-1
         control.focus({preventScroll:true})
@@ -5119,17 +5123,28 @@
     }
   }
 
-  async function refresh() {
+  function refresh() {
     if (!project || switchingProject) return
-    if (updating) { refreshQueued = true; return }
-    updating = true
+    // Only coalesce reads for the same navigation. Callers awaiting a refresh
+    // must see the requested state, even when another read is in flight.
+    if (refreshJob?.navigation === navigationEpoch) {
+      const pending=refreshJob
+      return pending.next ??= pending.done.then(() => {
+        if (pending.navigation===navigationEpoch) return refresh()
+      })
+    }
+    const job=refreshJob={navigation:navigationEpoch}
+    job.done=readState().finally(()=>{ if(refreshJob===job) refreshJob=undefined })
+    return job.done
+  }
+  async function readState() {
     const id = project.id
     const epoch = constraintEpoch, navigation = navigationEpoch
     try {
       const selection=activeThread()
       const next = await api('state?project=' + id + (Number.isSafeInteger(selection)?'&thread='+selection+'&take='+(projectView(project).take||50):''))
       if (navigation !== navigationEpoch || project?.id !== id) return
-      if (epoch !== constraintEpoch) { refreshQueued = true; return }
+      if (epoch !== constraintEpoch) { void refresh(); return }
       const chat = get('chat')
       const nearBottom = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 75
       current = next
@@ -5149,7 +5164,7 @@
         openThread(active[0]?.id || 'draft-'+crypto.randomUUID())
       }
       if (!view.key && active.length) view.key=active[0].id
-      if (selection!==view.key && active.some(t=>t.id===view.key && !next.runs.some(r=>threadOf(r)===view.key))) refreshQueued=true
+      if (selection!==view.key && active.some(t=>t.id===view.key && !next.runs.some(r=>threadOf(r)===view.key))) void refresh()
       renderTaskStart()
       renderProjectTasks()
       renderThread(next)
@@ -5174,10 +5189,7 @@
       if (nearBottom) scrollBottom()
       else updateScrollState()
     } catch (error) {
-      get('status').textContent = error.message
-    } finally {
-      updating = false
-      if (refreshQueued) { refreshQueued = false; refresh() }
+      if (navigation===navigationEpoch && project?.id===id) get('status').textContent = error.message
     }
   }
 
@@ -5305,13 +5317,16 @@
     const main=mentionedAgent(text)
     const tips=[], issues=[]
     let steps=[], blocked=false
-    if (text && !handoff?.todo) {
+    if (!handoff?.todo && main!=='midjourney' && text.length>8000) {
+      blocked=true
+      tips.push('任务最多 8000 字符，请删减 '+(text.length-8000)+' 个字符。')
+    } else if (text && !handoff?.todo) {
       try {
         if (main==='midjourney') assertImagePrompt(text.replace(mentionPrefix,''))
         steps=parseDispatch({message:text,mode:mode.value})
       } catch (error) {
         blocked=true
-        if(text.includes('→') || /midjourney|一次自动接力/i.test(text+error.message)) tips.push(error.message)
+        if(error.message===grokActionError || text.includes('→') || /midjourney|一次自动接力/i.test(text+error.message)) tips.push(error.message)
         else if (!main && !get('agent-picker').open) tips.push('请先用 @ 选择 Agent。')
       }
     }
@@ -5332,22 +5347,10 @@
       }
     }
     mode.querySelector('option[value="write"]').textContent=steps.length>1?'仅首棒允许修改':'允许修改'
-    if (targets.has('grokbot')) {
-      const action=steps.some(s=>s.agent==='grokbot' && /下载|上传|执行命令|写入文件|修改文件|删除文件|安装软件|download\b|upload\b/i.test(s.task) && !/只读|审查|评估|如何|检查|分析|方案|建议|禁止|不要|请勿/.test(s.task))
-      tips.push(action?'Grok Bot 无法下载或操作文件。请改为咨询，或手动选择能执行此任务的 Agent。':'Grok Bot 仅支持只读审查，需要导入回复。')
-      if(action) blocked=true
-    }
+    if (targets.has('grokbot') && !tips.includes(grokActionError)) tips.push('Grok Bot 仅支持只读审查，需要导入回复。')
     const restore=loweredMode && !mode.querySelector('option[value="write"]').disabled && !handoff
     if (restore) tips.push('上一个 Agent 只读，当前仍为只读。')
     get('restore-write').hidden=!restore
-    const notice=[...issues.map(s=>s.text),...tips].join(' · ')
-    get('agent-dispatch').hidden=!notice
-    if (dispatchSignature!==notice) get('agent-dispatch-text').textContent=notice
-    dispatchSignature=notice
-    const setup=get('agent-dispatch-setup')
-    setup.hidden=!issues.length
-    setup.onclick=issues.length?()=>openAgentSetup(issues[0].agent):null
-
     const busy=current?.runs.find(r=>r.status==='running')
     const relay=current?.relays.find(r=>r.status==='running')
     const owner=busy ? threadOf(busy) : relay?.first
@@ -5366,12 +5369,21 @@
     const running=Boolean((busy || relay) && !hidden && Number.isSafeInteger(thread))
     const queuing=!!q || running
     queueRequest=queuing ? {thread,version:q?.version,anchor:current.threads.find(t=>t.id===thread)?.last} : null
-    renderQueue(project?.id,q,running)
-    const invalidQueue=queuing && (handoff || main==='midjourney' || steps.length>1)
+    const queueProblem=!queuing ? '' : handoff ? '交接不能排队，请单独发起。'
+      : main==='midjourney' ? '图片任务不能排队，请单独发起。'
+      : steps.length>1 ? '队列仅支持单个 Agent，请新建任务发起多步接力。' : ''
+    renderQueue(project?.id,q,running && !blocked && !queueProblem)
+    const notice=[queueProblem,...issues.map(s=>s.text),...tips].filter(Boolean).join(' · ')
+    get('agent-dispatch').hidden=!notice
+    if (dispatchSignature!==notice) get('agent-dispatch-text').textContent=notice
+    dispatchSignature=notice
+    const setup=get('agent-dispatch-setup')
+    setup.hidden=!issues.length
+    setup.onclick=issues.length?()=>openAgentSetup(issues[0].agent):null
     const label=queuing?'加入队列':'发送'
     get('send').setAttribute('aria-label',label)
-    get('send').title=invalidQueue?'交接、图片或多步接力请单独发起':label+(workbenchSettings.sendKey==='enter'?' · Enter':' · Ctrl+Enter')
-    get('send').disabled=Boolean(!project || !current || switchingProject || sending || hidden || invalidQueue || blocked || (queuing && !text))
+    get('send').title=queueProblem || label+(workbenchSettings.sendKey==='enter'?' · Enter':' · Ctrl+Enter')
+    get('send').disabled=Boolean(!project || !current || switchingProject || sending || hidden || queueProblem || blocked || (!text && !handoff?.todo))
   }
 
   function syncComposer() {

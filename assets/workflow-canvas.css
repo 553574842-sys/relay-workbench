@@ -111,7 +111,20 @@ main:has(> #workflow-page:not([hidden])) > :is(#conversation, #git-review, #proj
 .canvas-evidence pre { max-height: 37vh; }
 .canvas-evidence details { margin: 0; }
 @container (max-width: 740px) {
+  #workflow-canvas { overflow:auto; grid-template-rows:auto auto minmax(152px, 1fr); }
+  .canvas-heading, .canvas-actions { padding:5px 10px; gap:4px; }
+  #canvas-edit-controls {
+    display:grid; width:100%; gap:4px;
+    grid-template-columns:max-content minmax(0,1fr) minmax(0,1fr);
+  }
+  #canvas-edit-controls :is(input,select) { width:100%; max-width:none; padding:4px 6px; }
+  .canvas-actions button, .canvas-heading button { padding:3px 6px; }
+  .canvas-actions > .actions:last-child { justify-content:flex-end; }
   .canvas-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(105px, 30%); }
   .canvas-inspector { border-left: 0; border-top: 1px solid var(--line); padding: 9px 14px; }
+  #workflow-canvas[data-view=edit] .canvas-body:not(:has(.canvas-card[data-selected=true])) {
+    grid-template-rows:minmax(0,1fr);
+  }
+  #workflow-canvas[data-view=edit] .canvas-body:not(:has(.canvas-card[data-selected=true])) .canvas-inspector { display:none; }
   #workflow-canvas[data-view=run] .canvas-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(135px, 42%); }
 }

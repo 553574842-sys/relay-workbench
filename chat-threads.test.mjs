@@ -4,6 +4,18 @@ import { DatabaseSync } from 'node:sqlite'
 import { createChatThreads } from './chat-threads.mjs'
 import { parseDispatch, assertImagePrompt } from './assets/dispatch.mjs'
 
+test('Grok file requests stay blocked when combined with review, but discussion is allowed',()=>{
+  const parse=message=>parseDispatch({message,mode:'review'})
+  for (const task of ['下载最新文件','请下载最新文件并检查是否完整','检查后再下载日志','请上传文件，然后分析','不要下载，请删除文件','Download the report and check it']) {
+    assert.throws(()=>parse('@GrokBot '+task),/无法下载或操作文件/)
+  }
+  assert.throws(()=>parse('@Codex 审查 → @Grok Bot 执行命令并检查结果'),/无法下载或操作文件/)
+  for (const task of ['如何下载最新文件？','请勿下载，仅审查代码','分析下载失败的原因','请检查下载链接','请审查上传流程，不要修改文件','How do I download the report?']) {
+    assert.equal(parse('@GrokBot '+task)[0].task,task)
+  }
+  assert.equal(parse('@Codex 下载文件 → @GrokBot 复查')[1].agent,'grokbot')
+})
+
 function fixture(t) {
   const db = new DatabaseSync(':memory:')
   t.after(()=>db.close())
