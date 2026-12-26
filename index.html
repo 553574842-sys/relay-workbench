@@ -87,6 +87,7 @@
         <details id="handoff-preview"><summary>查看将发送的项目上下文</summary><pre id="handoff-context"></pre></details>
       </div>
       <p id="status" role="status" class="error"></p>
+      <section id="message-queue" hidden aria-label="当前任务消息队列" aria-live="polite"></section>
       <div class="compose-box">
         <textarea id="message" aria-label="任务" placeholder="例如：@Codex 看看这个项目，告诉我怎么运行测试。" disabled></textarea>
         <div class="actions compose-actions">
@@ -636,6 +637,15 @@
     </section>
   </div>
 </dialog>
+<dialog id="queue-editor" aria-labelledby="queue-title">
+  <form id="queue-edit-form">
+    <h2 id="queue-title">编辑排队消息</h2>
+    <textarea id="queue-text" aria-label="排队消息" required maxlength="8000" rows="5"></textarea>
+    <p class="muted">队列已暂停。编辑结束后，点「继续队列」恢复发送。</p>
+    <p id="queue-error" class="error" role="alert"></p>
+    <div class="actions"><button id="queue-cancel" type="button">取消</button><button class="primary" type="submit">保存</button></div>
+  </form>
+</dialog>
 <dialog id="task-center" aria-labelledby="task-center-title">
   <div class="section-bar">
     <h2 id="task-center-title">任务中心</h2>
@@ -1080,7 +1090,7 @@
       item.dataset.state=task.status
       item.setAttribute('aria-current',String(view.key===task.id))
       item.title=title
-      item.append(element('span',title),element('small',task.status==='draft'?'草稿':relayStatuses[task.status]||''))
+      item.append(element('span',title),element('small',task.recoverable?'可恢复':task.status==='draft'?'草稿':relayStatuses[task.status]||''))
       row.append(item)
       if (task.status!=='draft') {
         const more=button('…',()=>manageThread(task),'thread-menu')
@@ -1197,7 +1207,9 @@
     return link
   }
   function runStatus(run) {
-    return run.approval ? '等待批准' : run.stopping ? '正在停止' : run.awaitingGrokBot ? '等待导入回复' : statuses[run.status]
+    return run.approval ? '等待批准' : run.stopping ? '正在停止' : run.awaitingGrokBot ? '等待导入回复'
+      : run.recoverable ? '中断 · 可恢复' : run.status==='interrupted' && run.error==='本地服务中断' ? '中断 · 仅记录'
+      : run.status==='running' && run.background ? '后台运行中' : statuses[run.status]
   }
   function memoryResults(hits, fromRecords = true) {
     const list = element('ul', null, 'panel-list')
@@ -1754,7 +1766,7 @@
       get('resource-rows').replaceChildren()
       get('resource-status').textContent=''
       get('resource-toggle').disabled=get('resource-timeout').disabled=true
-      taskCenter.show()
+      taskCenter.show(Boolean(current?.needsCount))
     } catch (error) { get('status').textContent = error.message }
   }
 
@@ -1780,6 +1792,22 @@
       selectTodoFilter(check.checked?'done':'open')
       check.scrollIntoView({block:'nearest'})
       check.focus({preventScroll:true})
+      return
+    }
+    if (item.target === 'queue' || item.target==='recovery' || (item.target==='run' && item.action)) {
+      await refresh()
+      if (project?.id!==item.project) return
+      const id=item.run ?? item.id
+      const key=item.target==='queue'?item.id:item.thread ?? current?.runs.find(r=>r.id===id)?.thread
+      if (!current?.threads.some(t=>t.id===key && t.state==='active')) throw Error('这条任务已更新，请重新选择。')
+      openThread(key)
+      const box=item.target==='queue'?get('message-queue'):get('run-'+id)
+      const control=box?.querySelector('.approval, .grok-handoff textarea:not([readonly]), .recovery-resume, .queue-row button') || box
+      control?.scrollIntoView({block:'center'})
+      if(control) {
+        if(!control.matches('button,textarea')) control.tabIndex=-1
+        control.focus({preventScroll:true})
+      }
       return
     }
     if (item.target === 'review') {
@@ -4805,7 +4833,17 @@
       approval.append(element('strong', '需要批准 · '+(scopes[run.approvalScope]||'工具调用')), element('pre', run.approval), decisions)
       body.append(approval)
     }
-    if (run.error) body.append(element('p', run.error, 'error'))
+    if (run.recoverable) {
+      body.append(element('p','服务中断。下方是最后保存的输出，恢复前请核对已完成的操作。','muted'))
+      const restore=button('恢复任务',async()=>{
+        const msg=labels[run.agent]+' · '+(run.mode==='write'?'允许修改':'只读')+'\n恢复将重新调用原 Agent，已完成的操作可能重复。请先确认旧进程已停止并核对项目文件。'
+        if (!confirm(msg)) return
+        restore.disabled=true
+        try { await action('recovery',{id:run.id,action:'resume',confirm:true}) }
+        finally {restore.disabled=false}
+      },'secondary recovery-resume')
+      actions.append(restore,button('只保留记录',()=>action('recovery',{id:run.id,action:'dismiss'}),'secondary'))
+    } else if (run.error) body.append(element('p', run.error, 'error'))
     body.append(output)
     if(run.status==='done'&&previewRuns.has(run.id)) actions.append(button('刷新并预览',()=>{
       window.chrome.webview.postMessage({kind:'browser-reload-picked',ticket:previewRuns.get(run.id)})
@@ -5099,8 +5137,8 @@
       get('learn-count').hidden = !next.pending
       get('learn-count').textContent = next.pending ? ' · ' + next.pending + ' 待确认' : ''
       const waiting = get('task-center-waiting')
-      waiting.hidden = !next.waitingCount && !next.unread
-      waiting.textContent = next.waitingCount ? next.waitingCount + ' 待确认' : next.unread ? next.unread + ' 未读' : ''
+      waiting.hidden = !next.needsCount && !next.unread
+      waiting.textContent = next.needsCount ? next.needsCount + ' 待处理' : next.unread ? next.unread + ' 未读' : ''
       get('open-notices').textContent = next.unread ? '通知 · '+next.unread : '通知'
       const view=projectView(project)
       const launched=awaitingBatch?.project===id && next.relays.find(item=>item.id===awaitingBatch.batch)
@@ -5257,6 +5295,9 @@
     if (['failed','issue'].includes(row.connection.status)) return connectionStatuses[row.connection.status]
   }
 
+  import { connectQueue } from '/assets/message-queue-ui.mjs'
+  const renderQueue=connectQueue({get,button,element,api,refresh})
+  let queueRequest
   let loweredMode=false
   function renderAgentDispatch() {
     const text=get('message').value.trim()
@@ -5320,7 +5361,17 @@
         else if (relay) void showWorkflowCanvas(undefined,relay.id,relay.name)
       }
     }
-    get('send').disabled=Boolean(!project || !current || switchingProject || sending || busy || relay || blocked)
+    const thread=activeThread()
+    const q=current?.queue?.find(row=>row.thread===thread)
+    const running=Boolean((busy || relay) && !hidden && Number.isSafeInteger(thread))
+    const queuing=!!q || running
+    queueRequest=queuing ? {thread,version:q?.version,anchor:current.threads.find(t=>t.id===thread)?.last} : null
+    renderQueue(project?.id,q,running)
+    const invalidQueue=queuing && (handoff || main==='midjourney' || steps.length>1)
+    const label=queuing?'加入队列':'发送'
+    get('send').setAttribute('aria-label',label)
+    get('send').title=invalidQueue?'交接、图片或多步接力请单独发起':label+(workbenchSettings.sendKey==='enter'?' · Enter':' · Ctrl+Enter')
+    get('send').disabled=Boolean(!project || !current || switchingProject || sending || hidden || invalidQueue || blocked || (queuing && !text))
   }
 
   function syncComposer() {
@@ -5632,7 +5683,8 @@
         return
       }
       if (epoch!==conversationEpoch || switchingProject) return
-      const result = manualImage ? await action('flow/image-task',{prompt:sent.trimStart().replace(mentionPrefix,'')})
+      const result = queueRequest ? await action('queue',{...queueRequest,action:'add',message:sent,mode})
+        : manualImage ? await action('flow/image-task',{prompt:sent.trimStart().replace(mentionPrefix,'')})
         : handoff?.todo
         ? await action('todo', { action: 'resume', id: handoff.todo, source: handoff.source, token: handoff.token, note: sent, mode, suggestion })
         : await action('run', { message: sent, suggestion, thread: Number.isSafeInteger(originKey) ? originKey : undefined, handoff: handoff?.source, handoffReport: handoff?.context ? handoffReport() : undefined,
@@ -5741,6 +5793,13 @@
     }
   }
   const events = new EventSource('/api/events')
+  const reconnectText='正在重新连接本地服务，恢复后将核对任务状态…'
+  events.onerror=()=>{
+    if(!get('status').textContent) get('status').textContent=reconnectText
+  }
+  events.onopen=()=>{
+    if(get('status').textContent===reconnectText) get('status').textContent=''
+  }
   events.onmessage = () => { refresh(); void refreshProjectMemory(); taskCenter?.changed() }
   if (window.chrome?.webview) {
     import('/assets/desktop-ui.mjs').then(({ connectDesktop }) => connectDesktop(() => project,selectedInBrowser,()=>{

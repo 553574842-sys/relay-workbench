@@ -6,7 +6,8 @@ const needsInput = live => live?.approval || live?.grokBot
 
 // Only project the fields used by the inbox. Logs, prompts, connection data,
 // report contents and patches stay in their project-scoped detail endpoints.
-export function createTaskCenter(db, active) {
+export function createTaskCenter(db, active, queue, recovery) {
+  const paused = db.prepare("SELECT count(*) AS n FROM relay_batches b LEFT JOIN relay_checkpoints c ON c.batch=b.id WHERE b.status='paused' AND coalesce(json_type(c.cursor,'$.gate'),'')!='object'")
   const waiting = db.prepare("SELECT count(*) AS n FROM relay_batches b LEFT JOIN relay_checkpoints c ON c.batch=b.id WHERE b.status='waiting' OR (b.status='paused' AND json_type(c.cursor,'$.gate')='object')")
   const batches = db.prepare(`
     SELECT b.id, b.project, p.cwd, b.status, coalesce(nullif(b.name,''), substr(json_extract(b.steps,'$[0].task'),1,160)) title,
@@ -51,7 +52,14 @@ export function createTaskCenter(db, active) {
         : status === 'waiting' && row.isolated && !approval ? 'review' : 'canvas'
       const reason = pending ? (active.get(pending.id).approval ? '等待批准' : '等待导入回复')
         : approval ? row.reason==='等待导入图片'?row.reason:'等待人工审批' : status === 'paused' ? title(row.reason) : ''
-      items.push({ kind, id: row.id, project: row.project, cwd: row.cwd, title: title(row.title), created: row.created,
+      const scope = active.get(pending?.id)?.approval?.scope
+      const action = pending ? active.get(pending.id).approval
+        ? ({command:'批准命令',file:'批准文件改动',browser:'批准网页验收','test-cache':'批准测试缓存'})[scope] || '批准工具调用'
+        : '导入回复'
+        : approval ? reason==='等待导入图片'?'导入图片':'处理审批'
+        : status==='waiting' ? target==='review'?'审阅改动':'确认结果'
+        : status==='paused' ? '检查并续跑' : undefined
+      items.push({ kind, action, id: row.id, project: row.project, cwd: row.cwd, title: title(row.title), created: row.created,
         status, target, reason, run: pending?.id, stage: row.stage ?? current[0]?.stage,
         agents: [...new Set(current.map(run => run.agent))] })
     }
@@ -63,8 +71,15 @@ export function createTaskCenter(db, active) {
     }
     for (const row of singles.all()) add('run', row, [row])
     for (const row of reports.all()) add('report', row)
+    for (const row of queue?.paused() ?? []) items.push({...row,title:title(row.title),reason:title(row.reason),
+      kind:'queue',status:'paused',target:'queue',action:'处理队列',agents:[]})
+    for (const row of recovery?.list() ?? []) items.push({...row,title:title(row.title),kind:'run',status:'paused',
+      reason:'服务中断，原进程未连接',target:'recovery',action:'查看恢复选项',agents:[row.agent]})
     return items.sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) ||
       (b.created || '').localeCompare(a.created || '') || b.id - a.id)
   }
-  return { list, waitingCount }
+  function needsCount() {
+    return waitingCount()+paused.get().n+(queue?.paused().length ?? 0)+(recovery?.list().length ?? 0)
+  }
+  return { list, waitingCount, needsCount }
 }

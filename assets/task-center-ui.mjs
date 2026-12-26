@@ -1,6 +1,7 @@
 const get = id => document.getElementById(id)
-const states = { all: '全部', running: '运行中', waiting: '等我确认', paused: '暂停', failed: '失败' }
-const kinds = { relay: '接力', run: '运行', report: '报告' }
+const states = { all: '全部', needs: '需要我处理', running: '运行中', waiting: '等我确认', paused: '暂停', failed: '失败' }
+const kinds = { relay: '接力', run: '运行', report: '报告', queue:'队列' }
+const matchesFilter=(task,key)=>key==='needs' ? !!task.action : key==='all'||task.status===key
 function node(tag, text, className) {
   const el = document.createElement(tag)
   el.textContent = text
@@ -30,7 +31,7 @@ export function connectTaskCenter({ api, labels, projectName, open }) {
     const project = projectName(task.cwd)
     const title = task.title || number
     const meta = [project, number, agents].filter(Boolean).join(' · ')
-    return { task, title, meta, searchText: [meta, title, task.reason, task.cwd, ...task.agents].join(' ').toLowerCase() }
+    return { task, title, meta, searchText: [meta, title, task.action, task.reason, task.cwd, ...task.agents].join(' ').toLowerCase() }
   }
 
   function taskRow({ task, title, meta }) {
@@ -42,7 +43,8 @@ export function connectTaskCenter({ api, labels, projectName, open }) {
     text.append(node('strong', title), node('small', meta))
     if (task.reason) text.append(node('small', task.reason, 'center-reason'))
     const action = node('span', '', 'center-task-link')
-    action.append(node('span', states[task.status]), node('small', task.target === 'review' ? '改动与测试 ›' : '运行详情 ›'))
+    action.append(node('span',task.action || states[task.status]), node('small', ({queue:'消息队列',recovery:'返回对话',review:'改动与测试',canvas:'运行详情',report:'报告详情'})[task.target] || (task.action?'返回对话':'运行详情')))
+    action.lastChild.append(' ›')
     row.append(text, action)
     row.onclick = async () => {
       try { await open(task) }
@@ -60,9 +62,9 @@ export function connectTaskCenter({ api, labels, projectName, open }) {
       ? item.task.id === Number(query.slice(1)) : item.searchText.includes(query))
     for (const { key, tab, count } of filters) {
       tab.setAttribute('aria-pressed', String(filter === key))
-      count.textContent = key === 'all' ? matches.length : matches.filter(item => item.task.status === key).length
+      count.textContent = matches.filter(item => matchesFilter(item.task,key)).length
     }
-    const visible = matches.filter(item => filter === 'all' || item.task.status === filter)
+    const visible = matches.filter(item => matchesFilter(item.task,filter))
     const focused = document.activeElement?.dataset.key
     const top = reset ? 0 : list.scrollTop
     list.replaceChildren(...visible.map(taskRow))
@@ -101,7 +103,13 @@ export function connectTaskCenter({ api, labels, projectName, open }) {
     timer = undefined
   }
   return {
-    show() {
+    show(needs=false) {
+      if (needs || filter==='needs') {
+        filter=needs?'needs':'all'
+        search.value=''
+        scrollTop=0
+        render(true)
+      }
       dialog.showModal()
       list.scrollTop = scrollTop
       if (!signature) message.textContent = '正在读取任务…'

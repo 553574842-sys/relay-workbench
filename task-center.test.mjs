@@ -50,6 +50,8 @@ test('all projects, including older standalone failures, with no duplicate relay
     ['relay',11,2,'waiting','review'],['relay',14,1,'waiting','canvas'],
     ['relay',6,1,'paused','canvas'],['run',5,2,'failed','run'],
   ])
+  assert.equal(center.needsCount(),3)
+  assert.deepEqual(items.filter(i=>i.action).map(i=>i.action),['审阅改动','确认结果','检查并续跑'])
   assert.equal(items[2].stage,1)
   assert.equal(items[2].reason,'月度额度已用尽')
   assert.deepEqual(items[2].agents,['claude'])
@@ -72,6 +74,12 @@ test('live parallel review stays one task, then tracks the latest failed node af
   const pending = center.list().find(i=>i.kind==='relay')
   assert.equal(pending.target,'run')
   assert.equal(pending.run,4)
+  assert.equal(pending.action,'批准工具调用')
+  active.set(5,{grokBot:{}})
+  active.get(4).approval.scope='command'
+  assert.equal(center.list().find(i=>i.kind==='run').action,'导入回复')
+  assert.equal(center.list().find(i=>i.kind==='relay').action,'批准命令')
+  assert.equal(center.needsCount(),2)
   active.clear()
   db.exec("UPDATE runs SET status='done' WHERE id IN (3,5); UPDATE runs SET status='failed' WHERE id=4; UPDATE relay_batches SET status='failed'")
   assert.equal(center.waitingCount(),0)

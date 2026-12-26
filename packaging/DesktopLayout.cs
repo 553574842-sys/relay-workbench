@@ -31,7 +31,8 @@ internal sealed class DesktopLayout
     private readonly List<Form> windows = new List<Form>();
     private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 40000, RecursionLimit = 12 };
     private readonly Timer timer = new Timer { Interval = 350 };
-    private bool restoring = true, closing;
+    private bool restoring = true, closing, exitRequested;
+    private NotifyIcon tray;
     private const int Limit = 4;
 
     internal DesktopLayout(string url, string runtime, string directory, Icon icon)
@@ -72,15 +73,61 @@ internal sealed class DesktopLayout
 
     internal void Run()
     {
-        var frames = Load();
-        var root = Open(frames[0]);
-        root.Shown += (s,e) => {
-            foreach (var frame in frames.Skip(1)) Open(frame).Show();
-            restoring = false;
-        };
-        Application.Run(root);
-        timer.Dispose();
-        foreach (var window in windows.ToArray()) window.Dispose();
+        // Only one owner for a saved panel layout and its live terminal handles.
+        // A second launch wakes that owner; no shell input crosses this signal.
+        bool first;
+        string name = @"Local\RelayWorkbench.Show." + new Uri(url).Port;
+        using (var wake = new System.Threading.EventWaitHandle(false, System.Threading.EventResetMode.AutoReset, name, out first))
+        using (var poll = new Timer { Interval = 250 })
+        using (var menu = new ContextMenuStrip())
+        using (tray = new NotifyIcon { Icon = icon, Text = "Relay Workbench · 终端在后台运行", ContextMenuStrip = menu })
+        {
+            if (!first) { wake.Set(); return; }
+            var frames = Load();
+            var root = Open(frames[0]);
+            root.Shown += (s,e) => {
+                foreach (var frame in frames.Skip(1)) Open(frame).Show();
+                restoring = false;
+                poll.Start();
+            };
+            tray.DoubleClick += (s,e) => RestoreWindows();
+            menu.Items.Add("打开工作台", null, (s,e) => RestoreWindows());
+            menu.Items.Add("结束终端并关闭窗口", null, (s,e) => {
+                if (HasTerminals() && MessageBox.Show("将结束所有分屏中的终端会话。Agent 任务仍由后台服务处理。",
+                    Launcher.AppTitle,MessageBoxButtons.OKCancel,MessageBoxIcon.Warning) != DialogResult.OK) return;
+                exitRequested = true;
+                root.Close();
+            });
+            poll.Tick += (s,e) => {
+                if (wake.WaitOne(0)) RestoreWindows();
+                else if (tray.Visible && !HasTerminals()) root.Close();
+            };
+            Application.Run(root);
+            poll.Stop();
+            timer.Dispose();
+            foreach (var window in windows.ToArray()) window.Dispose();
+        }
+    }
+
+    private static bool ContainsTerminal(Control child)
+    {
+        var pane = child as DesktopWindow;
+        if (pane != null) return pane.HasTerminal;
+        return child.Controls.Cast<Control>().Any(ContainsTerminal);
+    }
+
+    private bool HasTerminals() { return windows.Any(w => !w.IsDisposed && ContainsTerminal(w)); }
+
+    private void RestoreWindows()
+    {
+        if (closing || restoring) return;
+        foreach (var host in windows)
+        {
+            host.Show();
+            if (host.WindowState == FormWindowState.Minimized) host.WindowState = FormWindowState.Normal;
+        }
+        windows[0].Activate();
+        tray.Visible = false;
     }
 
     private Form Open(Frame frame)
@@ -111,7 +158,19 @@ internal sealed class DesktopLayout
         host.ResizeEnd += (s,e) => Schedule();
         host.SizeChanged += (s,e) => Schedule();
         host.FormClosing += (s,e) => {
-            if (host == windows[0]) { Save(); closing = true; }
+            if (host != windows[0]) return;
+            Save();
+            // The Agent server already runs separately. Only the PTY needs its
+            // desktop owner. Do not intercept system shutdown or explicit exit.
+            if (!exitRequested && e.CloseReason == CloseReason.UserClosing && HasTerminals())
+            {
+                e.Cancel = true;
+                tray.Visible = true;
+                foreach (var window in windows) window.Hide();
+                tray.ShowBalloonTip(3000, "终端仍在运行", "双击托盘图标或重新打开工作台即可返回。", ToolTipIcon.Info);
+                return;
+            }
+            closing = true;
         };
         host.FormClosed += (s,e) => {
             if (!closing) { windows.Remove(host); Schedule(); }

@@ -31,7 +31,9 @@ export function createChatThreads(db) {
     )
     SELECT g.thread AS id,g.last,g.count,coalesce(l.state,'active') AS state,
       coalesce(l.name,nullif(b.name,''),substr(first.task,1,100)) AS title,
-      CASE WHEN r.status='running' THEN r.status ELSE coalesce(b.status,r.status) END AS status,b.id AS batch
+      CASE WHEN r.status='running' OR (b.status NOT IN ('waiting','paused','running')
+        AND NOT EXISTS (SELECT 1 FROM relay_members member WHERE member.batch=b.id AND member.run=g.last))
+        THEN r.status ELSE coalesce(b.status,r.status) END AS status,b.id AS batch
     FROM groups g JOIN runs r ON r.id=g.last JOIN runs first ON first.id=g.thread
       LEFT JOIN chat_labels l ON l.root=g.thread
       LEFT JOIN relay_members m ON m.run=g.thread LEFT JOIN relay_batches b ON b.id=m.batch

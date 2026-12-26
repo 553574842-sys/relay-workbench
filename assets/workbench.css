@@ -214,6 +214,14 @@ pre { max-height: 200px; overflow: auto; white-space: pre-wrap; overflow-wrap: a
 .agent-options button { text-align:left; padding:6px 11px; }
 .agent-options button.highlight { background:var(--selected); color:var(--accent); }
 .agent-options button[aria-pressed=true]::after { content:'✓'; float:right; margin-inline-start:12px; }
+#message-queue { margin:0 4px 6px; padding:3px; max-height: min(20vh,180px); overflow:auto; font-size:var(--aux-size); }
+.queue-row { display:flex; align-items:center; gap:6px; min-width:0; padding:2px 0; }
+.queue-row span { flex:1; min-width:0; overflow-wrap:anywhere; }
+.queue-row :is(button,small,strong) { flex:none; font-size:inherit; }
+.queue-row button { padding:3px 5px; }
+.queue-body { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+#queue-editor { width:min(480px,90vw); }
+#queue-text { display:block; width:100%; margin-block:12px; resize:vertical; }
 #busy-dispatch, #agent-dispatch { padding: 2px 8px 8px; font-size: var(--aux-size); }
 #agent-dispatch-text { flex: 1 1 215px; overflow-wrap: anywhere; }
 .mode-control { display:flex; align-items:center; position:relative; color:var(--muted); }

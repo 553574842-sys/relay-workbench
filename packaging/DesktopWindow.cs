@@ -23,6 +23,7 @@ internal sealed class DesktopWindow : Form
     private readonly JavaScriptSerializer json = new JavaScriptSerializer();
     private Task browserInitialization;
     private Process terminal;
+    internal bool HasTerminal { get { return terminal != null; } }
     private StreamWriter terminalInput;
     private Button back;
     private Button forward;
